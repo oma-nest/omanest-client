@@ -1,5 +1,7 @@
 # OmaNest Client
 
+[Full OmaNest plan](PLAN.md) · Release 1 scope, architecture, rollout and acceptance tests.
+
 The planned Omarchy client for OmaNest Hub. **Design stage: not an installed service or an enforcement tool yet.**
 
 ## First milestone
