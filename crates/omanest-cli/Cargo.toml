@@ -1,0 +1,15 @@
+[package]
+name = "omanest-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+omanest-agent.workspace = true
+omanest-api.workspace = true
+rpassword = "7.5"
+
+[[bin]]
+name = "omanest"
+path = "src/main.rs"
