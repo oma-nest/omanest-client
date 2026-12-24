@@ -1,0 +1,58 @@
+name: Client CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check formatting
+        run: cargo +stable fmt --all --check
+      - name: Run workspace tests
+        run: cargo +stable test --workspace --locked
+      - name: Lint all targets
+        run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+
+  integration:
+    name: Hub integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: client
+          persist-credentials: false
+      - name: Check out compatible Hub revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: oma-nest/omanest-server
+          ref: 3d28f4eb07aabdac86c41d20bf12dfa0498b1646
+          path: hub
+          persist-credentials: false
+      - name: Build disposable Hub image
+        run: docker build --tag omanest-server-hub:latest ./hub
+      - name: Build client
+        working-directory: client
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked
+      - name: Run client against isolated Hub
+        working-directory: client
+        run: python3 tests/hub_smoke.py
