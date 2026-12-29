@@ -1,4 +1,6 @@
 //! Wire format for the local preview. A cached snapshot does not imply enforcement.
+pub mod account_binding;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 

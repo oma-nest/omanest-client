@@ -1,4 +1,5 @@
 //! Preview transport: fixed loopback authority, no proxy, redirects or applied-policy ACKs.
+pub mod preview;
 use omanest_core::Policy;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
@@ -91,6 +92,18 @@ impl Hub {
         let res: Result<serde_json::Value, _> =
             decode(self.agent.get(format!("{}/healthz", self.base)).call());
         res.is_ok_and(|v| v["status"] == "ok")
+    }
+    /// Complete unsigned preview set for the bearer device, never a trusted input.
+    pub fn preview_approvals(&self, token: &str) -> Result<preview::PreviewApprovals, Error> {
+        if !key(token) {
+            return Err(Error::Invalid);
+        }
+        decode(
+            self.agent
+                .get(format!("{}/api/uid-approvals", self.base))
+                .header("Authorization", format!("Bearer {token}"))
+                .call(),
+        )
     }
 }
 

@@ -1,0 +1,41 @@
+{
+  "services": {
+    "hub": {
+      "image": "${TEST_PROJECT}-hub",
+      "build": {"context": "${HUB_CONTEXT:?explicit staged Hub source required}"},
+      "read_only": true,
+      "cap_drop": ["ALL"],
+      "security_opt": ["no-new-privileges:true"],
+      "networks": ["test"],
+      "volumes": ["hub-state:/data"],
+      "pids_limit": 128,
+      "mem_limit": "512m",
+      "cpus": 2
+    },
+    "desktop": {
+      "image": "${TEST_PROJECT}-desktop",
+      "build": {"context": "${CLIENT_CONTEXT:?explicit staged client source required}", "dockerfile": "tests/account-preview/Desktop.Dockerfile"},
+      "read_only": true,
+      "cap_drop": ["ALL"],
+      "security_opt": ["no-new-privileges:true"],
+      "networks": ["test"],
+      "volumes": ["desktop-state:/state"],
+      "pids_limit": 128,
+      "mem_limit": "256m",
+      "cpus": 1
+    },
+    "sibling": {
+      "image": "${TEST_PROJECT}-desktop",
+      "read_only": true,
+      "cap_drop": ["ALL"],
+      "security_opt": ["no-new-privileges:true"],
+      "networks": ["test"],
+      "volumes": ["sibling-state:/state"],
+      "pids_limit": 128,
+      "mem_limit": "256m",
+      "cpus": 1
+    }
+  },
+  "networks": {"test": {"internal": true}},
+  "volumes": {"hub-state": {}, "desktop-state": {}, "sibling-state": {}}
+}

@@ -69,6 +69,20 @@ fn enroll(port: u16) -> Result<(), String> {
     println!("Enrolled • Revision {revision} downloaded • preview only, not enforced");
     Ok(())
 }
+fn account_preview() -> Result<(), String> {
+    println!("PREVIEW NOT ENFORCED • unsigned online selection; no access granted");
+    let p = open()?.account_preview().map_err(|e| e.to_string())?;
+    let flag = if p.paused { "paused" } else { "active" };
+    println!(
+        "{} • {} • {} min/day • {flag} (requested)",
+        p.name, p.layout, p.daily_minutes
+    );
+    println!(
+        "  Apps: {:?}\n  Sites: {:?}",
+        p.allowed_apps, p.allowed_hosts
+    );
+    Ok(())
+}
 fn show(cmd: &str) -> Result<(), String> {
     let state = open()?.load().map_err(|e| e.to_string())?;
     if cmd == "doctor" {
@@ -124,6 +138,7 @@ const HELP: &str = "OmaNest • local preview (no enforcement)
   omanest watch [SECONDS]       Poll in the foreground (default 15, minimum 1)
   omanest status                Show local enrollment and cache status
   omanest profiles              List downloaded rules, even offline
+  omanest account-preview       Select online rules for the effective UID; NOT ENFORCED
   omanest doctor                Check local storage and Hub health
   omanest version               Print the version";
 fn main() -> std::process::ExitCode {
@@ -146,6 +161,7 @@ fn run() -> Result<(), String> {
             return enroll(p.parse().ok().filter(|v| *v > 0).ok_or("Invalid port")?);
         }
         [cmd @ ("status" | "doctor" | "profiles")] => return show(cmd),
+        ["account-preview"] => return account_preview(),
         ["sync"] => {
             let rev = open()?.sync().map_err(|e| e.to_string())?;
             println!("Revision {rev} downloaded • preview only, not enforced");
