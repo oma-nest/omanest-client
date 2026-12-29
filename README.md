@@ -25,6 +25,7 @@ cargo build --locked
 | `enroll [--port PORT]` | Exchange the invitation for the device credential, save it and fetch the first snapshot. Refuse to overwrite an existing enrollment. |
 | `status` | Show local enrollment, cached device revision, profile count and age of the last successful sync. No network check. |
 | `profiles` | Show cached names, layouts, requested pause state, minutes and allowed apps/sites. Treat output as private. |
+| `account-preview` | Fetch policy and complete UID approvals online; print only the effective UID’s selected profile/rules with **PREVIEW NOT ENFORCED**. No identity arguments or offline fallback. |
 | `sync` | Fetch once. Exit unsuccessfully on a rejected policy, connectivity failure, access denial or storage error. |
 | `watch [SECONDS]` | Poll immediately, then every 15 seconds by default (1–3600). Back off on connectivity and policy errors. Stop on local errors or denied access. |
 | `doctor` | Check local state access and `/healthz` on the saved port, or 8787 before enrollment. This does not authenticate the device. |
@@ -39,19 +40,40 @@ cargo build --locked
 
 ## Development
 
-The workspace separates `omanest-core` (policy validation), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling).
+The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling).
+
+### Fizzy #240: trusted model and separate online preview
+
+`omanest_core::account_binding` remains an isolated pure model for a future service. Its trust-bearing types have private fields, no production constructors and no deserializers. Synthetic unit tests assert trusted inputs; they do not establish real account or parent authority. The model rejects missing inputs, duplicate UID/profile mappings, foreign devices/profiles, mismatched revisions, malformed policy, root, admin accounts and unknown privilege status. Its original RED→GREEN evidence was 11 failures / 1 pass, then 12 passes. **This trusted resolver remains disconnected from HTTP, storage and the CLI.**
+
+The distinct `omanest account-preview` command consumes the sibling, uncommitted Hub #240 preview API. It reads the kernel effective UID with `geteuid`, rejects root, loads the existing private enrollment and makes fresh device-bearer requests to `/api/policy` and `/api/uid-approvals` through the existing fixed `127.0.0.1` HTTP transport. It takes no UID, username or identity environment override. The Hub requires a local parent claim, current device enrollment and CLI-approved asserted mappings; see its exact `bindings-approve` contract.
+
+The preview validates both device IDs, schema, policy against the existing cached-policy baseline, exact device/profile revision pins and the **entire** approval set before selecting one profile. Missing, false/revoked, empty, duplicate, foreign and stale/mismatched assignments fail closed, including invalid mappings for another UID. The selected profile retains its requested pause state and rules. Every call requires both online responses. The preview never uses an offline approval cache, saves approvals, changes the existing state snapshot, modifies OS settings or sends an applied-policy ACK. Schema 1 and the existing commands remain unchanged; `profiles` can still show cached rules offline and `sync` retains its existing revocation cleanup behavior.
+
+**PREVIEW NOT ENFORCED.** This is unprivileged display selection, not a protected service or access grant. User-owned state and unsigned, server-unauthenticated loopback HTTP do not supply trusted provenance. The two responses can race: mismatched pins deny selection, but matching responses do **not** prove a linearizable decision or cancel an overlapping revocation. Approval revisions are validated as positive bounded numbers, not used as a protected freshness anchor. A replay or whole-Hub-database restore can roll back policy, mappings and revocations together. Preview reads do not advance the saved policy baseline. No durable anti-rollback, non-admin checks, UID-reuse protection, session isolation, enforcement, counters, offline expiry or parent recovery is claimed.
+
+Still required for the trusted service: an OS-authenticated account/session source with current privilege checks; protected current parent approvals; authentic policy delivery; protected service-owned persistent policy/counters and a separately recoverable parent route. The preview deliberately supplies none of these trust-bearing inputs.
+
+### Reproduce the Docker-only preview
+
+Use ordinary local Docker containers and fictional data. The runner builds **the explicit current source paths, including uncommitted bytes**, rather than Git HEAD or a prebuilt Hub. It stages allowlisted source into temporary contexts, reports SHA-256 source fingerprints, creates a random project and cleans only that project's containers, volumes, network and image tags. It has a 900-second overall build/scenario budget, per-command timeouts and bounded cleanup.
+
+Replace the example source paths below with absolute paths to your client and Hub #240 checkouts.
 
 ```sh
 cargo fmt --all --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --locked
-python3 tests/hub_smoke.py
+git diff --check
+python3 tests/account-preview/run.py \
+  --client-source /absolute/path/to/omanest-client-240 \
+  --hub-source /absolute/path/to/omanest-server-240 \
+  --report target/account-preview-report.json
 ```
 
-The last command requires Python 3, local Docker, port 18787 free and a trusted `omanest-server-hub:latest` image. Build that image with `docker compose -p omanest-server build hub` in the Hub checkout first. The script uses its own disposable container, anonymous volume and temporary client directory. It checks enrollment and replay, a separate unassigned child, automatic updates, no false acknowledgements, offline reads, restart, revocation and re-enrollment. It does not use the household instance on port 8787.
+The harness uses a Hub and two synthetic desktop containers on an internal network, without host ports, host bind mounts, Docker socket mounts, privileged mode or added capabilities. Runtime filesystems are read-only except disposable state volumes. A fixed, container-local `127.0.0.1:8787` relay forwards to the isolated Hub. Fictional accounts 1001/1002 exist only in the image. To test one enrolled device from both private user directories, the harness copies **only its synthetic enrollment** between those directories over stdin; this is test plumbing, not a supported multi-user credential provisioning design. No host accounts or household services are used. Dependency/image downloads may occur during builds; runtime networking is internal.
 
-**Next:** prove [shared-computer isolation and parent recovery](https://github.com/oma-nest/omanest/blob/main/docs/shared-computer.md) in a disposable Omarchy VM before testing privileged features. See [AGENTS.md](AGENTS.md) for repository conventions.
+See [the runner notes](tests/account-preview/README.md) for checks, evidence and limits. Existing `tests/hub_smoke.py` remains the older Stage 0 test; it was not substituted for this account-preview integration.
 
 ## License
 

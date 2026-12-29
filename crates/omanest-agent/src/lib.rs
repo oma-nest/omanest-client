@@ -1,4 +1,5 @@
 //! One private, atomically replaced snapshot per local preview client.
+mod preview;
 use omanest_api::{Credentials, Error, Hub};
 use omanest_core::Policy;
 use serde::{Deserialize, Serialize};
@@ -159,6 +160,39 @@ impl Store {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn reopening_offline_cache_preserves_two_profiles_and_revisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("client");
+        let device_id = "d".repeat(43);
+        let policy: Policy = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "deviceId": device_id, "revision": 7,
+            "profiles": [
+                {"id": "test-a", "revision": 3, "name": "Test A", "layout": "guided",
+                 "dailyMinutes": 60, "paused": true, "allowedApps": ["drawing"],
+                 "allowedHosts": ["school.example"]},
+                {"id": "test-b", "revision": 5, "name": "Test B", "layout": "standard",
+                 "dailyMinutes": 90, "paused": false, "allowedApps": ["game"],
+                 "allowedHosts": ["games.example"]}
+            ]
+        }))
+        .unwrap();
+        let state = State {
+            port: 1, // No server or network operation: only existing cache IO.
+            credential: Credentials {
+                device_id,
+                token: "t".repeat(43),
+            },
+            policy: Some(policy),
+            last_sync: 123,
+        };
+        let expected = serde_json::to_value(&state).unwrap();
+        Store::open(dir.clone()).unwrap().save(&state).unwrap();
+        let reopened = Store::open(dir).unwrap().load().unwrap().unwrap();
+        assert_eq!(serde_json::to_value(reopened).unwrap(), expected);
+    }
+
     #[test]
     fn state_private_and_single_writer() {
         let tmp = tempfile::tempdir().unwrap();
