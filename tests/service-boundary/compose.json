@@ -1,0 +1,94 @@
+{
+  "services": {
+    "service": {
+      "image": "${TEST_PROJECT}-probe",
+      "build": {
+        "context": "${CLIENT_CONTEXT:?explicit staged source required}",
+        "dockerfile": "tests/service-boundary/Dockerfile"
+      },
+      "command": [
+        "sleep",
+        "infinity"
+      ],
+      "user": "0:0",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "network_mode": "none",
+      "volumes": [
+        "socket:/probe",
+        "state:/state",
+        "accounts:/etc"
+      ],
+      "pids_limit": 64,
+      "mem_limit": "256m",
+      "cpus": 1
+    },
+    "ui": {
+      "image": "${TEST_PROJECT}-probe",
+      "command": [
+        "sleep",
+        "infinity"
+      ],
+      "user": "1001:2400",
+      "pid": "service:service",
+      "depends_on": [
+        "service"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "network_mode": "none",
+      "volumes": [
+        "socket:/probe:ro",
+        "accounts:/etc:ro"
+      ],
+      "pids_limit": 64,
+      "mem_limit": "256m",
+      "cpus": 1
+    },
+    "admin": {
+      "image": "${TEST_PROJECT}-probe",
+      "command": [
+        "sleep",
+        "infinity"
+      ],
+      "user": "1001:2400",
+      "group_add": [
+        "0"
+      ],
+      "pid": "service:service",
+      "depends_on": [
+        "service"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "network_mode": "none",
+      "volumes": [
+        "socket:/probe:ro",
+        "accounts:/etc:ro"
+      ],
+      "pids_limit": 64,
+      "mem_limit": "256m",
+      "cpus": 1
+    }
+  },
+  "volumes": {
+    "socket": {},
+    "state": {},
+    "accounts": {}
+  }
+}

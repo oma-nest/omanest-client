@@ -1,0 +1,21 @@
+[package]
+name = "omanest-input-verifier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+omanest-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = "=0.10.9"
+rustix = { version = "1", features = ["fs", "process"] }
+
+[dev-dependencies]
+sha2 = "=0.10.9"
+rustix = { version = "1", features = ["fs", "process"] }
+tempfile.workspace = true

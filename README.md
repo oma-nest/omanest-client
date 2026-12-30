@@ -40,7 +40,68 @@ cargo build --locked
 
 ## Development
 
-The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling).
+The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
+
+### Fizzy #240: test-only service boundary
+
+[The service-boundary probe](tests/service-boundary/README.md) runs a Rust service in its own ordinary local Docker container and a separate unprivileged client. The service owns private synthetic fixtures and account-generation configuration; the UI mounts the protected Unix socket directory and disposable account database read-only. It checks `SO_PEERCRED`, `SO_PEERGROUPS`, a kernel peer pidfd and process privilege state. Root, unknown or unexpected-group callers and invalid mappings deny selection. Synthetic approvals pin a live process incarnation, not just a reusable numeric UID.
+
+Volatile generation and policy history advance together only after complete validation, before writing a selection response. Rejected fixtures do not consume a generation: a corrected fixture at that generation can be accepted without restart. Rollback and changed bytes at a previously accepted generation still deny. These memory-only checks do not establish authentic provenance or durable freshness.
+
+Two fixed workers reserve one in-flight request for each kernel-authenticated synthetic UID. A stalled UID 1001 request no longer occupies UID 1002's worker; excess requests fail closed without waiting in an application queue. History checks and updates share a mutex, outside request reads and socket writes; final protected-input rereads occur under that mutex. This is bounded isolation from a stalled reader, not a general starvation guarantee: same-UID callers can deny each other, and connection floods, kernel scheduling and protected-file I/O remain limitations.
+
+This is **TEST ONLY — NOT ENFORCED**. A fixture is not authentic policy or parent authority. The two-minute probe returns a selected profile for inspection with `access_granted:false` and `applied:false`; it never grants access or sends an ACK. It does not construct `Trusted*` wrappers, consume the HTTP preview/cache, install a service or implement login integration, restrictions, durable anti-rollback or parent recovery. Run only through the documented local Docker harness, which builds the current worktree bytes and verifies project-scoped cleanup.
+
+### Fizzy #240: authenticated-input verifier
+
+The separate [`omanest-input-verifier` contract and tests](tests/authenticated-input/README.md) verify a versioned canonical policy and complete parent-approval envelope using Ed25519 and two independent public-key authorities supplied by protected-service configuration. Approval pins the exact signed policy bytes and signature, with exact device/policy/profile revisions, signer/key epochs and explicit expiry. Runtime code only verifies; deterministic fictional signing fixtures exist only in tests. The verifier is disconnected from Hub HTTP, the user cache, probe IPC and the existing `Trusted*` types.
+
+Success returns **verified structure only, NO ACCESS GRANT**. The verifier alone supplies no protected configuration loader, trusted time source or independent monotonic freshness anchor. The bounded Linux inspection component below adds protected file loading and an externally provisioned independent head; it still supplies no trusted clock. A valid co-restored old snapshot remains an explicit rollback/restore blocker, even while both signatures are unexpired. Real login, account incarnation, durable counters, offline recovery and uninstall remain unverified; no disposable physical Linux target is available. Validation is source plus ordinary local Docker only.
+
+### Fizzy #240: bounded Linux freshness inspection
+
+The [freshness-store contract and evidence](tests/freshness-store/README.md) describe
+`omanest_input_verifier::service::InspectionStore`, a Linux-only production library
+component reusing the tested journal core. It loads explicit protected configuration,
+requires a root service process and separate nonnested root-owned roots, and refuses
+missing/corrupt heads, unsafe paths, mount aliases and unsupported configurations.
+No installed service, production bootstrap, implicit head creation, network endpoint,
+application access decision or `Trusted*` adapter is supplied.
+
+`inspect` requires a current independent head and a protected caller time assertion;
+`update` additionally requires verified structure and an exact expected CAS token.
+Signatures, pins and expiry are checked again. Every returned structure still has
+`access_granted=false`. A caller assertion is **not a trusted clock**. Independent
+restore policy is an external precondition; privileged whole-host restore, root
+compromise and rollback of both roots remain outside the model. Fictional seeding
+and fault injection stay test-only. This is not production account/login, offline
+authorization, counters, parent recovery or uninstall support.
+
+### Fizzy #240: bounded local-account inspection
+
+The [local-account contract](tests/service-boundary/ACCOUNT-IDENTITY.md) extends only
+the test-only Linux probe. Kernel socket credentials, pidfds, bounded procfs
+credential/session facts and protected local passwd/group records must match
+service-owned account pins and an explicit external account-generation registry.
+Root, unexpected active or configured groups, missing/reused/mismatched accounts,
+stale generations, revoked records and unsafe configuration deny synthetic selection.
+The process fixture must also pin that same generation. Inputs are reread each call;
+service restart does not bypass a currently revoked or mismatched registry.
+
+Passwd and procfs cannot prove account incarnation after identical deletion and
+recreation. An external protected lifecycle authority must invalidate old process
+pins and advance a never-reused generation; none is implemented here. The fictional
+Docker helper only exercises this contract. Its `non_admin` assertion also requires
+an external assessment of privileges beyond group membership. Docker user identities
+and process/audit session IDs are **not Omarchy login sessions**.
+
+The signed approval v1 format contains only a UID and profile/revision mapping, so
+there is no provable signed account-generation binding. The verifier and
+`InspectionStore` remain disconnected: every response explicitly denies that binding,
+reports `independent_head_inspected:false`, `access_granted:false` and `applied:false`.
+No `Trusted*`, applied ACK, login grant or policy enforcement is introduced. Trusted
+time, configuration deployment, whole-root rollback and parent recovery stay out of
+scope. The actual two-minute networkless test covers probe expiry only.
 
 ### Fizzy #240: trusted model and separate online preview
 
