@@ -52,6 +52,20 @@ Two fixed workers reserve one in-flight request for each kernel-authenticated sy
 
 This is **TEST ONLY — NOT ENFORCED**. A fixture is not authentic policy or parent authority. The two-minute probe returns a selected profile for inspection with `access_granted:false` and `applied:false`; it never grants access or sends an ACK. It does not construct `Trusted*` wrappers, consume the HTTP preview/cache, install a service or implement login integration, restrictions, durable anti-rollback or parent recovery. Run only through the documented local Docker harness, which builds the current worktree bytes and verifies project-scoped cleanup.
 
+### Fizzy #240: separate test-only host component
+
+[`omanest-host-probe-240`](tests/service-boundary/HOST-MODE.md) is a separate
+foreground host service/client experiment for two fixed fictional OS accounts.
+Its narrow `0555` root and `files systemd` / `[SUCCESS=merge] systemd` NSS
+contract uses fixed project paths, descriptor checks, targeted source inspection
+and strict live process pins. Local home aliases and unresolved homes deny;
+unqueried systemd homes remain unknown, not enumerated. Existing Docker runtime
+behavior and its source allowlist remain unchanged. Unprivileged Linux container
+tests exercise kernel API checks and denials; they do not provision accounts. Every selection still has `access_granted:false` and
+`applied:false`; no `Trusted*` promotion, actual login or enforcement is supplied.
+Provisioning, a confined-process launcher, VM execution and physical-host use
+remain separate reviewed work, not actions performed by this component.
+
 ### Fizzy #240: authenticated-input verifier
 
 The separate [`omanest-input-verifier` contract and tests](tests/authenticated-input/README.md) verify a versioned canonical policy and complete parent-approval envelope using Ed25519 and two independent public-key authorities supplied by protected-service configuration. Approval pins the exact signed policy bytes and signature, with exact device/policy/profile revisions, signer/key epochs and explicit expiry. Runtime code only verifies; deterministic fictional signing fixtures exist only in tests. The verifier is disconnected from Hub HTTP, the user cache, probe IPC and the existing `Trusted*` types.

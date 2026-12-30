@@ -4,6 +4,14 @@
 
 The current [local-account inspection contract and evidence](ACCOUNT-IDENTITY.md) adds protected external generation pins and local account checks. Historical evidence below describes earlier source snapshots. Docker user identities are not Omarchy login sessions.
 
+The separate [physical-host preflight rejection and design](HOST-PREFLIGHT.md)
+validates only bounded offline synthetic observations. It always denies setup and
+access; privileged setup/cleanup remain unimplemented.
+It neither collects host data nor changes the Docker runtime or helper.
+A [separate host-mode component](HOST-MODE.md) now implements fixed host paths,
+NSS checks and process-bound inspection. It has local fixture tests and Linux
+cross-compile checks; physical provisioning and actual login remain unverified.
+
 ## Design choice
 
 Three options were considered: extending the existing unprivileged HTTP preview, wiring a general protected service to Hub policy, and a distinct service-boundary probe. The first cannot protect state against the caller; the second lacks authenticated policy/approval delivery and durable freshness inputs. This probe tests the IPC and filesystem boundary without promoting either source to production authority. Existing `Trusted*` private fields and constructors remain unchanged.

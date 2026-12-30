@@ -288,6 +288,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "omanest-host-probe-240"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "omanest-core",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "omanest-input-verifier"
 version = "0.1.0"
 dependencies = [

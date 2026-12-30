@@ -229,3 +229,50 @@ fn session_sid_and_audit_facts_must_match_the_process_pin() {
     f["mappings"][0].as_object_mut().unwrap().remove("session");
     assert!(selected(f, &peer()).is_none());
 }
+
+// Baseline preservation tests: synthetic facts, not a physical login experiment.
+#[test]
+fn host_contract_baseline_ordinary_login_privileges_deny_selection() {
+    let confined = "Uid: 1001 1001 1001 1001\nGid: 2400 2400 2400 2400\nGroups: 2400\nCapInh: 0\nCapPrm: 0\nCapEff: 0\nCapBnd: 0\nCapAmb: 0\nNoNewPrivs: 1\nSeccomp: 2\nTracerPid: 0\nThreads: 1\n";
+    assert!(unprivileged_status(confined, 1001, 2400, &[2400]));
+    assert_eq!(selected(fixture(), &peer()).as_deref(), Some("a"));
+    // Even with zero effective capabilities, any one of these ordinary-session
+    // facts violates the existing Docker process contract. Do not relax it.
+    for status in [
+        confined.replace("CapBnd: 0", "CapBnd: 1"),
+        confined.replace("NoNewPrivs: 1", "NoNewPrivs: 0"),
+        confined.replace("Seccomp: 2", "Seccomp: 0"),
+        confined.replace("Threads: 1", "Threads: 2"),
+    ] {
+        let observed = Peer {
+            unprivileged: unprivileged_status(&status, 1001, 2400, &[2400]),
+            ..peer()
+        };
+        assert!(!observed.unprivileged);
+        assert!(selected(fixture(), &observed).is_none());
+    }
+}
+
+#[test]
+fn host_contract_baseline_restart_and_relogin_cannot_inherit_process_pin() {
+    assert_eq!(selected(fixture(), &peer()).as_deref(), Some("a"));
+    for observed in [
+        Peer { pid: 99, ..peer() },
+        Peer {
+            start_ticks: 112,
+            ..peer()
+        },
+        Peer {
+            session: SessionFacts {
+                sid: 99,
+                login_uid: 1001,
+                audit_session: 2,
+            },
+            ..peer()
+        },
+    ] {
+        // Same UID/account generation and policy; even a fresh volatile service
+        // history cannot make old exact process/session pins fit a new caller.
+        assert!(selected(fixture(), &observed).is_none());
+    }
+}
