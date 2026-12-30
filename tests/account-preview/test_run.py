@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location('account_preview_run', Path(__file__).with_name('run.py'))
@@ -21,6 +21,143 @@ spec.loader.exec_module(runner)
 
 class StagingReached(RuntimeError):
     pass
+
+
+class SourceAndReportTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='source-report-', dir=runner.scratch_root())
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_exact_allowlists_exclude_unreviewed_matching_files_and_preserve_bytes(self):
+        for paths, extras in [
+                (runner.CLIENT_SOURCES, ['crates/extra/Cargo.toml', 'crates/extra/src/private.rs',
+                                        'tests/account-preview/private.py', '.env']),
+                (runner.HUB_SOURCES, ['private.go', 'web/private.json', 'web/private.js', '.env'])]:
+            with self.subTest(paths=paths):
+                source = self.root / ('client' if paths == runner.CLIENT_SOURCES else 'hub')
+                for name in (*paths, *extras):
+                    path = source / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('fictional bytes: ' + name)
+                destination = source.with_name(source.name + '-staged')
+                fingerprint = runner.stage(source, destination, paths)
+                staged = {str(p.relative_to(destination)) for p in destination.rglob('*') if p.is_file()}
+                self.assertEqual(staged, set(paths))
+                for name in paths:
+                    self.assertEqual((destination / name).read_bytes(), (source / name).read_bytes())
+                (source / extras[0]).write_text('unreviewed change')
+                self.assertEqual(fingerprint, runner.stage(source, destination, paths))
+                (source / paths[0]).write_text('reviewed path, current uncommitted bytes')
+                self.assertNotEqual(fingerprint, runner.stage(source, destination, paths))
+
+    def test_missing_nonregular_and_symlink_inputs_fail_before_copying(self):
+        source = self.root / 'source'
+        source.mkdir()
+        (source / 'first.rs').write_text('fictional')
+        destination = self.root / 'destination'
+        for kind in ('missing', 'directory', 'fifo', 'file-symlink', 'parent-symlink'):
+            bad = source / kind
+            if kind == 'directory':
+                bad.mkdir()
+            elif kind == 'fifo':
+                os.mkfifo(bad)
+            elif kind == 'file-symlink':
+                bad.symlink_to(source / 'first.rs')
+            elif kind == 'parent-symlink':
+                bad.symlink_to(source, target_is_directory=True)
+                bad /= 'first.rs'
+            with self.subTest(kind=kind), self.assertRaises(RuntimeError):
+                runner.stage(source, destination, ['first.rs', str(bad.relative_to(source))])
+            self.assertFalse(destination.exists())
+        for name in ['*.rs', '**/Cargo.toml', '../outside', '/outside', './first.rs', '']:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                runner.stage(source, destination, [name])
+            self.assertFalse(destination.exists())
+        alias = self.root / 'source-alias'
+        alias.symlink_to(source, target_is_directory=True)
+        with self.assertRaises(RuntimeError):
+            runner.stage(alias, destination, ['first.rs'])
+        self.assertFalse(destination.exists())
+
+    def test_success_report_is_complete_at_atomic_publish(self):
+        report = self.root / 'report.json'
+        value = dict(project='fictional', passed=['cleanup'])
+        replace = Path.replace
+        def publish(temporary, destination):
+            self.assertEqual(destination, report)
+            self.assertEqual(temporary.parent, report.parent)
+            self.assertFalse(report.exists())
+            self.assertEqual(json.loads(temporary.read_text()), value)
+            return replace(temporary, destination)
+        with patch.object(Path, 'replace', publish):
+            runner.write_report(report, value)
+        self.assertEqual(json.loads(report.read_text()), value)
+        self.assertEqual(list(self.root.iterdir()), [report])
+
+    def test_failed_report_write_never_publishes_partial_success(self):
+        report = self.root / 'report.json'
+        for operation in ('serialize', 'sync', 'replace'):
+            target, name = {'serialize': (runner.json, 'dumps'), 'sync': (runner.os, 'fsync'),
+                            'replace': (Path, 'replace')}[operation]
+            with self.subTest(operation=operation), \
+                    patch.object(target, name, side_effect=OSError('fictional failure')):
+                with self.assertRaises(OSError):
+                    runner.write_report(report, dict(passed=['fictional']))
+            self.assertFalse(report.exists())
+            self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_preview_rerun_failure_invalidates_old_success_and_cleanup_precedes_publish(self):
+        report = self.root / 'report.json'
+        for phase in ('source', 'preflight', 'stage', 'build', 'scenario', 'cleanup', 'success'):
+            report.write_text('{"passed":["stale success"]}\n')
+            fake = Mock(passed=['fictional scenario', 'cleanup'])
+            if phase == 'build':
+                def compose(*args, **kwargs):
+                    if args[0] == 'build':
+                        raise RuntimeError(phase)
+                    return ''
+                fake.compose.side_effect = compose
+            elif phase in ('scenario', 'cleanup'):
+                getattr(fake, phase).side_effect = RuntimeError(phase)
+            def stage(source, destination, paths):
+                self.assertFalse(report.exists())
+                if phase == 'stage':
+                    raise RuntimeError(phase)
+                for relative in ['bindings.go', 'crates/omanest-agent/src/preview.rs']:
+                    path = destination / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.touch()
+                return 'fictional-fingerprint'
+            write = runner.write_report
+            # Capture the real writer so the publication hook cannot recurse.
+            def checked_publish(path, value):
+                fake.cleanup.assert_called_once()
+                self.assertFalse(report.exists())
+                self.assertFalse(any(self.root.glob('omanest-240-*')))
+                write(path, value)
+            argv = ['run.py', '--client-source', str(self.root / 'missing' if phase == 'source' else self.root),
+                    '--hub-source', str(self.root), '--report', str(report)]
+            with self.subTest(phase=phase), patch('sys.argv', argv), \
+                    patch.object(runner, 'local_docker_environment', return_value={'DOCKER_HOST': 'unix:///fiction/docker.sock'},
+                                 side_effect=RuntimeError(phase) if phase == 'preflight' else None), \
+                    patch.object(runner, 'scratch_root', return_value=self.root), \
+                    patch.object(runner, 'stage', side_effect=stage), \
+                    patch.object(runner, 'Run', return_value=fake), \
+                    patch.object(runner.signal, 'signal'), \
+                    patch.object(runner, 'write_report', side_effect=checked_publish) as writer, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                if phase == 'success':
+                    runner.main()
+                    self.assertEqual(json.loads(report.read_text())['passed'], fake.passed)
+                    writer.assert_called_once()
+                else:
+                    with self.assertRaises((RuntimeError, SystemExit)):
+                        runner.main()
+                    self.assertFalse(report.exists())
+                    writer.assert_not_called()
+                if phase in ('build', 'scenario', 'cleanup'):
+                    fake.cleanup.assert_called_once()
 
 
 class ScratchRootTests(unittest.TestCase):

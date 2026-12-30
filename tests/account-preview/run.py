@@ -16,6 +16,58 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 
+# Exact reviewed paths, never extension/directory globs. New build inputs need
+# an explicit review here; unrelated scratch files must not enter Docker contexts.
+RUST_SOURCES = (
+    'Cargo.toml', 'Cargo.lock',
+    'crates/omanest-agent/Cargo.toml',
+    'crates/omanest-agent/src/lib.rs',
+    'crates/omanest-agent/src/preview.rs',
+    'crates/omanest-agent/src/preview/tests.rs',
+    'crates/omanest-api/Cargo.toml',
+    'crates/omanest-api/src/lib.rs',
+    'crates/omanest-api/src/preview.rs',
+    'crates/omanest-boundary-probe/Cargo.toml',
+    'crates/omanest-boundary-probe/src/accounts.rs',
+    'crates/omanest-boundary-probe/src/accounts/tests.rs',
+    'crates/omanest-boundary-probe/src/lib.rs',
+    'crates/omanest-boundary-probe/src/linux.rs',
+    'crates/omanest-boundary-probe/src/main.rs',
+    'crates/omanest-boundary-probe/src/tests.rs',
+    'crates/omanest-cli/Cargo.toml',
+    'crates/omanest-cli/src/main.rs',
+    'crates/omanest-cli/tests/cli.rs',
+    'crates/omanest-core/Cargo.toml',
+    'crates/omanest-core/src/account_binding.rs',
+    'crates/omanest-core/src/account_binding/tests.rs',
+    'crates/omanest-core/src/lib.rs',
+    'crates/omanest-input-verifier/Cargo.toml',
+    'crates/omanest-input-verifier/src/freshness/mod.rs',
+    'crates/omanest-input-verifier/src/freshness/service.rs',
+    'crates/omanest-input-verifier/src/freshness/service/tests.rs',
+    'crates/omanest-input-verifier/src/freshness/tests.rs',
+    'crates/omanest-input-verifier/src/lib.rs',
+    'crates/omanest-input-verifier/src/tests.rs',
+    'crates/omanest-input-verifier/tests/service_api.rs',
+)
+CLIENT_SOURCES = RUST_SOURCES + (
+    'tests/account-preview/run.py', 'tests/account-preview/test_run.py',
+    'tests/account-preview/helper.py', 'tests/account-preview/relay.py',
+    'tests/account-preview/Desktop.Dockerfile',
+)
+HUB_SOURCES = (
+    '.dockerignore', 'Dockerfile', 'go.mod', 'go.sum',
+    'backup.go', 'backup_unsupported.go', 'backup_test.go',
+    'backup_acl_darwin_test.go', 'backup_finalize_test.go',
+    'bindings.go', 'bindings_test.go', 'bindings_atomic_test.go',
+    'bindings_http_test.go', 'bindings_migration_test.go',
+    'bindings_restore_test.go', 'bindings_snapshot_test.go',
+    'hub.go', 'hub_test.go', 'main.go', 'parent.go', 'parent_test.go',
+    'parent_atomic_test.go', 'parent_cli_test.go', 'parent_get_test.go',
+    'parent_restore_test.go', 'storage.go', 'storage_test.go',
+    'storage_unsupported.go', 'web/app.js', 'web/index.html', 'web/style.css',
+)
+
 
 def scratch_root():
     """Use only private scratch under the effective account's trusted home."""
@@ -123,13 +175,27 @@ def local_docker_environment(environment):
     return env
 
 
-def stage(source, destination, patterns):
+def stage(source, destination, paths):
     """Allowlisted source snapshot, including uncommitted bytes; never export .git/state."""
-    files = sorted({p for pattern in patterns for p in source.glob(pattern) if p.is_file()})
+    files = []
+    for name in sorted(set(paths)):
+        relative = Path(name)
+        if (relative.is_absolute() or '..' in relative.parts or str(relative) != name
+                or any(c in name for c in '*?[]') or not relative.parts):
+            raise RuntimeError('source allowlist requires exact relative paths')
+        file = source / relative
+        # Check every component, including in-tree directory aliases. Missing or
+        # nonregular required inputs fail before any source bytes are copied.
+        for component in (file, *file.parents):
+            if component == source:
+                break
+            if component.is_symlink():
+                raise RuntimeError('source symlink rejected')
+        if not file.is_file() or source not in file.resolve().parents:
+            raise RuntimeError('required source file missing or unsafe')
+        files.append(file)
     digest = hashlib.sha256()
     for file in files:
-        if file.is_symlink() or source not in file.resolve().parents:
-            raise RuntimeError('source symlink rejected')
         relative = file.relative_to(source)
         raw = file.read_bytes()
         digest.update(str(relative).encode() + b'\0' + raw + b'\0')
@@ -137,6 +203,30 @@ def stage(source, destination, patterns):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
     return digest.hexdigest()
+
+
+def invalidate_report(path):
+    """A failed rerun must not leave a previous success at its report path."""
+    if path is not None:
+        path.unlink(missing_ok=True)
+
+
+def write_report(path, report):
+    """Publish complete JSON by same-directory atomic replacement after cleanup."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                         prefix='.' + path.name + '-', suffix='.tmp',
+                                         dir=path.parent, delete=False) as out:
+            temporary = Path(out.name)
+            out.write(json.dumps(report, indent=2) + '\n')
+            out.flush()
+            os.fsync(out.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class Run:
@@ -382,6 +472,7 @@ def main():
     parser.add_argument('--hub-source', required=True, type=Path)
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
+    invalidate_report(args.report)
     for path in [args.client_source, args.hub_source]:
         if not path.is_absolute() or not path.is_dir():
             parser.error('source paths must be existing absolute directories')
@@ -395,9 +486,8 @@ def main():
         temp = Path(temporary)
         client, hub = temp / 'client', temp / 'hub'
         fingerprints = {
-            'client': stage(args.client_source, client, ['Cargo.toml', 'Cargo.lock', 'crates/**/Cargo.toml',
-                'crates/**/*.rs', 'tests/account-preview/*.py', 'tests/account-preview/Desktop.Dockerfile']),
-            'hub': stage(args.hub_source, hub, ['*.go', 'go.mod', 'go.sum', 'web/**/*', 'Dockerfile', '.dockerignore']),
+            'client': stage(args.client_source, client, CLIENT_SOURCES),
+            'hub': stage(args.hub_source, hub, HUB_SOURCES),
         }
         if not (hub / 'bindings.go').is_file() or not (client / 'crates/omanest-agent/src/preview.rs').is_file():
             raise RuntimeError('explicit sources lack #240 preview')
@@ -416,10 +506,9 @@ def main():
             run.cleanup()
         report = dict(project=project, source_sha256=fingerprints, passed=run.passed,
                       limits='PREVIEW NOT ENFORCED; unsigned HTTP; two racing reads; no linearizability, OS enforcement or protected freshness')
-        if args.report:
-            args.report.parent.mkdir(parents=True, exist_ok=True)
-            args.report.write_text(json.dumps(report, indent=2) + '\n')
-        print('PASS Docker account-preview integration complete; PREVIEW NOT ENFORCED', flush=True)
+    if args.report:
+        write_report(args.report, report)
+    print('PASS Docker account-preview integration complete; PREVIEW NOT ENFORCED', flush=True)
 
 
 if __name__ == '__main__':
