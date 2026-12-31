@@ -15,7 +15,7 @@ disallows connections and embedded content; a browser that blocks local scripts
 may leave the static disabled/loading view. That browser behavior is unverified;
 do not relax browser security or start a server to work around it.
 
-Browser evidence reported for this worktree on 2026-12-31 consists of two
+Browser evidence reported for this worktree on 2026-12-31 consists of three
 separate bounded checks:
 
 - An independent read-only reviewer opened the local file in headless Chromium
@@ -23,17 +23,36 @@ separate bounded checks:
   without horizontal overflow. Skip-link, request-status, close and reopen focus,
   plus loading/error states, worked; no remote requests or page errors were
   reported.
-- The parent separately captured actual Guided screenshots at 1280×1800 and
+- The parent previously captured Guided screenshots at 1280×1800 and
   500×1500 under local scratch and observed the timer, restriction and offline
   status. A requested 390×1500 Chrome CLI capture cropped a minimum 500 CSS-pixel
-  viewport; it is **not proof of rendering at 390 CSS pixels**. It neither proves
+  viewport; it is **not proof of rendering at 390 CSS pixels**. This old CLI crop
+  is separate and superseded by the new CDP 390 captures below. It neither proves
   nor disproves the independent review's narrower viewport observations.
+- The four supplied browser-captured review PNGs below use CDP Emulation at 1280
+  and 390 CSS-pixel widths, with
+  `document.documentElement.scrollWidth == window.innerWidth` in each capture and
+  `captureBeyondViewport` for full-page images. Both layouts show the default
+  offline scenario and fixture-only text. Timers vary between `04:29` and `04:30`
+  because the illustrative clock ticks; this is not evidence of real accounting.
 
-These reports use different checks and viewport evidence; neither replaces the
-other. Screenshot files are local scratch artifacts, not committed evidence.
-This repair pass did not rerun browser inspection. No browser or accessibility
-certification is claimed. **Screen readers, real Omarchy, service survival and
-unsaved-work expiry remain UNRUN.** Suggested checks for further inspection:
+Review images for #244 / PR #14 — **synthetic local-file preview, not real
+Omarchy/enforcement**:
+
+| Review image | PNG dimensions | Caption |
+| --- | --- | --- |
+| [Guided desktop](screenshots/synthetic-guided-desktop.png) | 1280×1405 | Synthetic local-file preview, not real Omarchy/enforcement. |
+| [Standard desktop](screenshots/synthetic-standard-desktop.png) | 1280×1453 | Synthetic local-file preview, not real Omarchy/enforcement. |
+| [Guided mobile](screenshots/synthetic-guided-mobile-390.png) | 390×2061 | Synthetic local-file preview, not real Omarchy/enforcement. |
+| [Standard mobile](screenshots/synthetic-standard-mobile-390.png) | 390×2002 | Synthetic local-file preview, not real Omarchy/enforcement. |
+
+These review images are available in `screenshots/`; the earlier scratch captures
+and independent reviewer report remain separate historical evidence. The new CDP
+captures establish only the stated widths, not arbitrary browser widths. This
+documentation pass links the supplied images without rerunning browser inspection.
+No browser or accessibility certification is claimed. **Screen readers, real
+Omarchy, service survival and unsaved-work expiry preservation remain UNRUN.**
+Suggested checks for further inspection:
 
 1. Compare Guided's large activity tiles with Standard's compact activity rows
    and decorative workspace bar. Both say restricted, with disabled activities.
