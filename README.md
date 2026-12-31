@@ -66,6 +66,12 @@ tests exercise kernel API checks and denials; they do not provision accounts. Ev
 Provisioning, a confined-process launcher, VM execution and physical-host use
 remain separate reviewed work, not actions performed by this component.
 
+The [test-only lifecycle model](tests/service-boundary/HOST-LIFECYCLE.md) exercises
+a synchronized temporary-file journal, fault cuts and conservative recovery for
+exactly two synthetic accounts. It is compiled only into tests; no root helper or
+host setup/cleanup command exists. Complete systemd vacancy, mutation fencing and
+real creation receipts remain explicit provisioning blockers.
+
 ### Fizzy #240: authenticated-input verifier
 
 The separate [`omanest-input-verifier` contract and tests](tests/authenticated-input/README.md) verify a versioned canonical policy and complete parent-approval envelope using Ed25519 and two independent public-key authorities supplied by protected-service configuration. Approval pins the exact signed policy bytes and signature, with exact device/policy/profile revisions, signer/key epochs and explicit expiry. Runtime code only verifies; deterministic fictional signing fixtures exist only in tests. The verifier is disconnected from Hub HTTP, the user cache, probe IPC and the existing `Trusted*` types.

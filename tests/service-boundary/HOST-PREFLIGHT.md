@@ -8,6 +8,10 @@ advisory check of the old Docker contract, never authorization to provision.
 Privileged setup/cleanup, VM boot, physical provisioning and actual login are still
 unimplemented or unverified and require separate reviewed approvals.
 
+The [lifecycle follow-up](HOST-LIFECYCLE.md) records the later explicit disposable
+isolated VM-only testing approval, a smaller executable transaction model and the
+precise unresolved root-helper blockers. It installs and provisions nothing.
+
 **TEST ONLY — NOT ENFORCED. Physical login is unsupported.** The standalone
 `host_preflight.py` validates an offline, synthetic snapshot and lists advisory
 blockers. It neither collects host inventory nor reads accounts, NSS, procfs or

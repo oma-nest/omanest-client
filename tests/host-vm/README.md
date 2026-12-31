@@ -1,0 +1,293 @@
+# #240 disposable Omarchy VM proof
+
+**Implemented: a bounded rootless Podman + QEMU launcher.**
+The implementation-task evidence below covers mocked Python tests and local
+source checks, not laptop access, Podman pull/preparation, KVM ioctls, SSH or VM
+execution. Later execution on a separately approved disposable target requires
+stage-specific evidence tied to the source and image under test; these local
+checks do not establish which stages an operator has since run or their outcomes.
+No ISO installer is supplied.
+
+This does not implement or authorize the root helper described in
+[HOST-LIFECYCLE.md](../service-boundary/HOST-LIFECYCLE.md). Its systemd vacancy,
+mutation fence and creation receipt blockers remain. No account provisioning,
+policy enforcement, reboot recovery, offline parent recovery, uninstall or
+[shared-computer acceptance](https://github.com/oma-nest/omanest/blob/main/docs/shared-computer.md)
+support is established, even if the boot proof passes. Use fictional fixtures
+only; **never put production data, real child information or credentials here**.
+
+## Fixed inputs and provenance
+
+| Input | Pin |
+| --- | --- |
+| Official stable VM | `https://nightly.omarchy.org/stable/4.6.3/558/omarchy-4.6.3.qcow2` |
+| SHA-256 | `e45a7154a9cae82711e859bb082b90544449a67105c871493a2e7e67016140b8` |
+| File size | 4,902,223,872 bytes |
+| Fedora preparation base | `registry.fedoraproject.org/fedora@sha256:1ace973b468d2a1c986dfe3d29ae1525937af78b13877e45028a5aa955044bcf` |
+| Guest / public desktop and sudo password | **`omarchy` / `omarchy`** |
+| Predownloaded host cache | `~/.cache/omanest-240-vm/omarchy-4.6.3.qcow2` |
+
+The pins and public credentials were checked against the official
+[stable/latest.json](https://nightly.omarchy.org/stable/latest.json) over HTTPS
+on 2026-12-30. **This manifest/image provenance is not GPG-signed.** TLS plus the
+reviewed SHA-256 pin provides transport/integrity checking, not an independently
+signed release. The launcher fetches only the small manifest, with certificate
+and hostname verification using `/usr/bin/curl`, without proxies or redirects.
+The first `-q` disables curl configuration files; the environment excludes proxy
+and TLS overrides. Only the exact HTTPS URL and status 200 are accepted.
+`--max-time 20` is backed by an external monotonic **20-second total elapsed
+budget**: transfer/process completion gets 18 seconds, reserving two seconds to
+kill and reap only the owned curl child. Trickling bytes cannot renew that budget.
+Stdout is capped live at 16 KiB plus the fixed status/URL trailer; the accepted
+body is at most 16 KiB. It never downloads the disk or an installer.
+If `latest.json` moves, is unavailable or disagrees with any VM pin,
+the stage stops; it never selects a new release automatically.
+
+Every runtime stage hashes the entire base before using it. On first verification,
+the cache is read with no-follow/owner/regular-file/single-link checks and copied
+while hashing to an exclusive project file. Size, hash and descriptor metadata
+must match before publication as mode `0400`. Only the verified project copy is
+mounted, read-only; the host cache and home directory are never shared. Subsequent
+stages rehash this project copy. The implementation-task checks did not hash a
+real cached disk; that requires evidence from the target's `verify` stage.
+
+The official [vm-boot helper](https://nightly.omarchy.org/stable/4.6.3/558/unpacked/vm-boot)
+was read for its systemd SMBIOS credential contract; it is not executed or copied
+as a launcher. It uses direct kernel boot. This harness instead requires OVMF
+UEFI and verifies `/sys/firmware/efi` over guest SSH. **The implementation-task
+checks do not prove the official disk's UEFI bootability in this configuration.**
+That requires a successful target `boot` result. Missing firmware,
+missing SSH, a stalled boot or failure at 3 GiB stops the proof. No direct-kernel,
+TCG, ISO, extra-memory or privileged fallback is implemented.
+
+## Operator execution after review
+
+Requirements: native x86_64 Linux; an ordinary non-root account; already installed
+Python 3, TLS-capable curl at `/usr/bin/curl` with the system CA trust store,
+rootless Podman at `/usr/bin/podman`, crun, systemd user cgroup v2
+delegation, and usable `/dev/kvm`. The launcher installs **no host packages**,
+changes no groups/permissions/SELinux policy, and starts no Podman machine or
+remote connection. Unsupported inspection schemas, missing delegation, KVM
+access or SELinux denials are blockers to review, not reasons to loosen checks.
+Keep the checkout and its ancestors non-group/world-writable, without symlinks.
+The fixed mount path grammar excludes commas, colons and shell metacharacters.
+
+From this checkout on that approved Linux target, execute each stage separately:
+
+```sh
+python3 -B tests/host-vm/run.py verify --test-only
+python3 -B tests/host-vm/run.py prepare --test-only
+python3 -B tests/host-vm/run.py probe --test-only
+python3 -B tests/host-vm/run.py boot --test-only --allow-boot
+```
+
+- `verify`: checks native rootless Podman and HTTPS manifest, then hashes/stages
+  the existing cache. Requires roughly 15 GiB free before the first copy.
+- `prepare`: creates a container from the pinned Fedora digest. Only this stage
+  uses bridge networking to fetch Fedora packages; it has **no KVM device**.
+  The host checks container configuration before starting it; the shell inside
+  checks actual cgroup limits before running DNF. Distro signature checking is
+  explicitly enabled for repository and local packages. QEMU, OVMF, Python and
+  OpenSSH clients are installed **inside this container only**, then committed
+  by exact container ID. The package NEVRAs stay in
+  `/opt/omanest-vm/packages.txt` in the resulting image. No SSH keys exist in it.
+  A project receipt stores the resulting immutable image ID and script hash.
+  Preparation refuses to overwrite an existing receipt.
+- `probe`: uses that exact local image ID with `--pull=never`; hashes the disk;
+  validates actual runtime cgroups, loopback-only networking, zero capability
+  sets and no-new-privileges; opens `/dev/kvm`, verifies API version 12 and calls
+  `KVM_CREATE_VM`, immediately closing the empty VM descriptor. **No guest is
+  started.** This proves more than checking the device's existence. Only after
+  successful checks and verified cleanup does it durably publish `probe.json`.
+  The receipt binds the exact prepared image ID, verified disk SHA-256 and size,
+  Fedora digest, launcher/guest/prepare source hashes, host machine and boot
+  identity, account, kernel and expected limits. A new probe invalidates the old
+  receipt first; failed probes leave no usable success receipt.
+- `boot`: requires a matching current probe receipt and the separate explicit
+  `--allow-boot` gate. Missing, malformed or stale receipts refuse before container
+  creation. A changed image, source, host/account, host reboot or limits requires
+  a new successful probe. Boot rehashes the base and repeats live checks, then
+  rechecks the receipt and bindings before permitting QEMU to start. Generates a
+  fresh Ed25519 key inside runtime tmpfs. Injects only its public key using
+  SMBIOS `io.systemd.credential.binary:tmpfiles.extra`. Starts the disk with
+  OVMF, polls one fixed SSH proof through `podman exec`, then stops QEMU and
+  removes the exact container. A pass means only that key authentication as
+  `omarchy` and UEFI boot were observed. No general guest command is accepted.
+
+Package repositories are live, so the Fedora base and VM are pinned but package
+resolution is **not bit-for-bit reproducible**. Preserve the resulting image ID
+and package inventory for repeat runs. Changed guest/prepare sources reject the
+prepared image receipt; any changed launcher/guest/prepare source rejects the
+probe receipt. These are local operator records, not signed authority or protection
+against the same trusted user/root. Updating pins or rebuilding requires a reviewed change;
+there is no command-line image/path/resource override.
+
+## Runtime boundary and budgets
+
+The runtime has `--network=none`, no published ports and no host network/PID/IPC
+namespace. QEMU's user-mode NIC uses `restrict=on,ipv6=off` and its sole forward
+is `127.0.0.1:2222` **inside the container**. SSH runs only via `podman exec` in
+that container; there is no host SSH, host port or external guest connectivity.
+There is no guest filesystem share, Docker/Podman socket, host agent socket,
+USB, GPU or disk device passthrough. `/dev/kvm:rw` is the only explicitly passed
+host device; standard OCI pseudo-devices still exist.
+
+Both preparation and runtime request 2 CPU worth of quota, **5 GiB memory**,
+zero swap (`memory-swap` equals memory), and **128 pids**. The running container
+must expose exact cgroup v2 values `memory.max=5368709120`, `memory.swap.max=0`,
+`pids.max=128`, `cpu.max=200000 100000` in a private cgroup namespace. Discrepancies
+stop execution; no silent warning or best-effort limit is accepted. QEMU has
+exactly **2 vCPUs and initially 3072 MiB guest RAM**, `-accel kvm` only.
+
+The runtime root filesystem is read-only, all capabilities dropped, and
+no-new-privileges set. The only host bind mounts are the project base read-only
+and a newly created project run's `work` directory read-write. The latter contains
+only a disposable qcow2 overlay and OVMF variable-store copy. Keys, host-key TOFU
+state and the public credential are confined to a 16 MiB `/run` tmpfs. SSH uses
+no host config/agent/password, no forwarding, and accepts a fresh host key only
+inside this isolated disposable boot. That is not a production host-identity PKI.
+
+Conmon's container timeout is 900 seconds for preparation and 360 seconds for
+runtime; QEMU's SSH deadline is 300 seconds. Startup inspection must permit boot
+within 30 seconds. Each control/SSH command has a timeout; termination has a
+bounded kill escalation for the owned QEMU child. Killing the controller cannot
+remove a started container's conmon runtime deadline. A container created late
+but never started has no running-container watchdog; see reconciliation below.
+Abrupt machine failure still needs manual review.
+Output suppresses guest console, subprocess stderr and all key material. Blockers
+are fixed labels; no guest output is included in reports. Host command stdout is
+drained during execution with a 512 KiB cap; container child commands, including
+SSH, have a 64 KiB cap. Neither waits for process exit to check output size.
+Overflow or timeout aborts the command, terminates only the owned child and waits
+at most two seconds before kill escalation and a further two-second wait. Reads
+remain subject to the deadline even with continuous output or stdout EOF.
+Manifest retrieval uses its stricter total budget and immediate child kill
+described above, rather than these additional termination waits.
+
+An 8 GiB per-file size rlimit bounds overlay growth, and the launcher requires
+10 GiB free before runtime. This is not a filesystem reservation/quota: other
+processes can consume the disk. The base copy, package/image storage and container
+monitor are outside the guest RAM budget; resource limits do not promise a total
+laptop memory/disk cap. The same local user/root and a compromised host runtime
+are trusted; a rootless VM harness is not protection against them.
+
+## Cleanup and failure evidence
+
+An exclusive project lock prevents overlapping launcher runs. Each run uses a
+generated token and private directory. Before `podman create`, the launcher writes
+and fsyncs `container-intent.json` and its parent directory, recording the unique
+intended name, label and immutable image reference. Create uses that name, label,
+image and `--cidfile`. After an
+ambiguous create (including timeout before the cidfile), cleanup queries only
+that exact intended name, with at most five attempts and bounded command waits.
+It requires one matching name/label, the intended image and an exact full ID,
+checks agreement with any cidfile, and durably records `resolved-container.json`
+with both container and image IDs before cleanup. Runtime image identity must
+match the exact prepared image ID. Preparation requires the pinned Fedora
+`ImageName` and `ImageDigest`; its resolved local image ID is then pinned too.
+Unsupported or missing inspection fields fail closed.
+
+Cleanup rechecks identity and state by full ID. **No force removal is used.**
+A running container discovered after ambiguous creation or without a successful
+launcher start is `UNVERIFIED` and preserved, without stop or removal. Resolving
+its identity does not resolve the create timing ambiguity. A timed-out start
+also grants no authority to stop a running result.
+
+For a known successfully started container still running, cleanup issues one
+`podman stop --time=5 FULL_ID` with a 10-second command budget, then rechecks
+identity and requires `exited` with `Running:false`. A container already exited
+needs no stop. Only confirmed inactive containers receive `podman rm FULL_ID`
+(20-second command budget), followed by an exact-ID absence check. A concurrent
+start can make non-force removal fail; it never triggers escalation. Start,
+stop and removal intents are fsynced before their respective commands. A failed
+or timed-out stop/removal, failed post-check, or unknown/inconsistent state
+returns `UNVERIFIED`, retains evidence and never blindly retries cleanup.
+
+Names are never mutation targets; there is no broad enumeration, global
+prune, image deletion or volume deletion. Conflicting/foreign identities, missing
+or invalid IDs, unresolved late creation and failed cleanup return `UNVERIFIED`
+and preserve the run directory. An absent name during reconciliation is not proof
+that an in-flight create cannot finish later. No cleanup success or watchdog is
+claimed in that case; the operator must review the durable intended identity.
+
+On success, only the two known overlay/firmware files are unlinked after container
+absence is verified. On failure they remain for review; they are disposable,
+never a production disk. Receipts, the HTTPS manifest snapshot, verified base
+and prepared image remain for review/reuse. The operator must inspect retained
+exact IDs before any manual removal. Nothing recursively deletes project or
+personal files. The project remains MIT licensed.
+
+## Local verification without a VM
+
+```sh
+python3 -B -m unittest discover -s tests/host-vm -p 'test_*.py' -v
+python3 -B -m unittest discover -s tests/account-preview -p 'test_*.py' -v
+python3 -B -m unittest discover -s tests/service-boundary -p 'test_*.py' -v
+bash -n tests/host-vm/prepare.sh
+python3 -B - <<'PY'
+from pathlib import Path
+for path in Path('tests/host-vm').glob('*.py'):
+    compile(path.read_bytes(), str(path), 'exec')
+PY
+cargo fmt --all --check
+cargo test --workspace --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+git diff --check
+```
+
+The tests prohibit unmocked subprocess, HTTPS and KVM operations. Temporary
+fictional files exercise hash rejection and file safety; command assertions and
+mocked errors cover limits, network/SSH/QEMU shapes, fail-closed checks, streaming
+overflow/noisy guest output, stale/missing receipts, boot gates, late creation,
+trickling HTTPS bodies, immutable image identity, unexpected running containers,
+ambiguous stop/removal and non-force exact-ID cleanup. Passing mocks does not validate an installed Podman schema,
+DNF availability, firmware layout, resource delegation, boot or real containment.
+
+Initial implementation record on 2026-12-30 in this macOS checkout: 27 host-vm, 25 account-preview and
+22 service-boundary Python tests passed (74 total). Python compilation and Bash
+syntax checks passed. Cargo formatting, 120 workspace tests plus two compile-fail
+doctests, and warning-denied Clippy passed with locked/offline dependencies.
+Tracked and new-file whitespace/diff checks passed. The seven preexisting
+modified/untracked lifecycle model and documentation files retained their exact
+SHA-256 fingerprints. Only `tests/host-vm/` was added by that implementation task.
+Those checks did not hash the real cache or execute target stages and do not
+establish VM support. Later target results are separate evidence.
+
+NO-GO follow-up on the same lifecycle branch (2026-12-30): 48 host-vm,
+25 account-preview and 22 service-boundary Python tests passed (95 total), using
+the three `unittest discover` commands above. Python compilation and `bash -n`
+passed. `cargo fmt --all --check`, `cargo test --workspace --locked --offline`
+(120 tests plus two compile-fail doctests), and
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings` passed.
+Tracked and untracked-file diff/whitespace checks passed. SHA-256 comparisons
+confirmed all 13 existing host-probe source and lifecycle documentation files
+were unchanged; `prepare.sh` was also unchanged. That follow-up changed only
+`run.py`, `guest.py`, `test_run.py` and this README under `tests/host-vm/`.
+That follow-up's checks did not execute laptop/SSH/Podman/KVM/VM stages.
+Late-creation and cleanup evidence is deterministic mocked coverage, not real
+runtime proof.
+
+Second independent NO-GO follow-up (2026-12-30): changed only `run.py`,
+`test_run.py` and this README. The three `unittest discover` commands above
+passed 65 host-vm, 25 account-preview and 22 service-boundary tests (112 total).
+Coverage includes trickling bodies under an external elapsed deadline, live
+manifest overflow, curl failure/late completion, late running creation with and
+without a cidfile, unexpected running state, immutable image mismatch, stop and
+remove timeouts/post-check failures, and no force/global targeting or blind
+cleanup retries. Existing conmon deadlines and probe/source gates remain intact.
+Python compilation, `bash -n`, `cargo fmt --all --check`,
+`cargo test --workspace --locked --offline` (120 tests plus two compile-fail
+doctests), `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+and tracked/untracked-file diff/whitespace checks passed. SHA-256 comparisons
+confirmed all 69 existing non-ignored repository files outside `tests/host-vm/`
+unchanged, including the other #240 work; `guest.py` and `prepare.sh` were also
+byte-identical. That follow-up's checks did not perform live HTTPS retrieval,
+laptop access, Podman, KVM or VM operations. They do not validate actual
+curl/Podman schemas or VM behavior on the disposable target, and do not establish
+support.
+
+For later target runs, record the tested source revision or hashes, image pins,
+stage, outcome, blockers and cleanup result in sanitized evidence. Keep private
+operator paths, host/account identifiers and credentials out of public records.
+A `verify`, `prepare` or `probe` result does not establish `boot` success; even a
+successful `boot` result does not establish lifecycle or shared-computer support.

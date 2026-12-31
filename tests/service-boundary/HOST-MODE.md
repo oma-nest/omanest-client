@@ -7,6 +7,11 @@ there is no library exposing an alternate `serve`/`client` entrypoint. Neither i
 No privileged invocation is authorized by this document. Local Cargo tests use
 fictional fixtures and private temporary files; they need no accounts or service.
 
+The follow-up [lifecycle state machine](HOST-LIFECYCLE.md) records the operator's
+disposable isolated Omarchy VM-only privileged-test approval and the explicit
+no-install/no-VM-execution scope of that work. Its journal is a temporary-file
+test model, not provisioning or cleanup for this host service.
+
 This addresses the limitation of the [old offline preflight](HOST-PREFLIGHT.md):
 there is now executable host boundary code with a successful synthetic selection
 path, independently testable without physical provisioning. The Docker probe,
