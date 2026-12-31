@@ -1,6 +1,10 @@
 //! Preview transport: fixed loopback authority, no proxy, redirects or applied-policy ACKs.
+#[cfg(feature = "experimental-pinned-hub")]
+mod pinned;
 pub mod preview;
 use omanest_core::Policy;
+#[cfg(feature = "experimental-pinned-hub")]
+pub use pinned::PinnedHub;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
 use ureq::{Agent, Body, http::Response};

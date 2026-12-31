@@ -42,6 +42,21 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #237: experimental pinned HTTPS API
+
+The default-off `omanest-api/experimental-pinned-hub` feature exposes a separate
+[`PinnedHub` Rust API](docs/experimental-pinned-hub.md) for enrollment and policy
+at a fixed loopback HTTPS origin. It requires independently supplied trust DER
+and an exact leaf-DER SHA256 pin. Standard TLS verification precedes the pin
+inside the same handshake, before invitation or token HTTP bytes. Real synthetic
+TLS tests cover acceptance and denial; CI runs both default and feature checks.
+
+This is a library experiment compatible with provider trust contract v2, not a
+production enrollment switch. `Hub::new(port)`, CLI/agent state and schema 1 are
+unchanged. The Hub still serves its HTTP preview. Trusted bootstrap, parent
+phrase approval, device key/certificate issuance, production HTTPS and rollback
+authority remain absent. See the contract for exact evidence and limitations.
+
 ### Fizzy #240: test-only service boundary
 
 [The service-boundary probe](tests/service-boundary/README.md) runs a Rust service in its own ordinary local Docker container and a separate unprivileged client. The service owns private synthetic fixtures and account-generation configuration; the UI mounts the protected Unix socket directory and disposable account database read-only. It checks `SO_PEERCRED`, `SO_PEERGROUPS`, a kernel peer pidfd and process privilege state. Root, unknown or unexpected-group callers and invalid mappings deny selection. Synthetic approvals pin a live process incarnation, not just a reusable numeric UID.
