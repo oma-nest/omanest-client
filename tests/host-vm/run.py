@@ -343,7 +343,7 @@ def userns_args():
             f'--env=OMANEST_HOST_GID={gid[0][1]}']
 
 
-def validate_userns(info):
+def validate_namespaces(info):
     host = info['HostConfig']
     mode = host.get('UsernsMode')
     require(mode in ('', 'private'), 'container_user_namespace_mismatch')
@@ -364,36 +364,41 @@ def validate_userns(info):
         pid = state.get('Pid')
         require(type(pid) is int and pid > 0, 'container_pid_unknown')
         process = Path('/proc') / str(pid)
-        namespace = (process / 'ns/user').stat()
-        host_namespace = Path('/proc/self/ns/user').stat()
-        require((namespace.st_dev, namespace.st_ino) !=
-                (host_namespace.st_dev, host_namespace.st_ino),
-                'host_user_namespace_rejected')
+        namespaces = {}
+        for name in ('user', 'cgroup'):
+            namespace = (process / 'ns' / name).stat()
+            host_namespace = (Path('/proc/self/ns') / name).stat()
+            namespaces[name] = (namespace.st_dev, namespace.st_ino)
+            require(namespaces[name] != (host_namespace.st_dev, host_namespace.st_ino),
+                    f'host_{name}_namespace_rejected')
         for name, rows in zip(('uid_map', 'gid_map'), expected):
             actual = [line.split() for line in (process / name).read_text().splitlines()]
             require(actual == [[str(value) for value in row] for row in rows],
                     'container_kernel_id_mapping_mismatch')
         # Do not release a gate using evidence for an exited/replaced process.
         current = inspect(info['Id'])
-        current_namespace = (process / 'ns/user').stat()
+        current_namespaces = {}
+        for name in namespaces:
+            namespace = (process / 'ns' / name).stat()
+            current_namespaces[name] = (namespace.st_dev, namespace.st_ino)
         require(current['State'].get('Running') is True
                 and current['State'].get('Status') == 'running'
                 and current['State'].get('Pid') == pid
                 and current['HostConfig'] == host
                 and current['Config'] == info['Config']
-                and current['Image'] == info['Image']
-                and (current_namespace.st_dev, current_namespace.st_ino) ==
-                (namespace.st_dev, namespace.st_ino),
+                and current['Image'] == info['Image'],
                 'container_user_namespace_changed')
+        for name in namespaces:
+            require(current_namespaces[name] == namespaces[name],
+                    f'container_{name}_namespace_changed')
     else:
         require(state.get('Running') is False
                 and state.get('Status') in ('created', 'configured'),
                 'container_user_namespace_not_running')
 
 
-def validate_container(info, token, runtime, mounts):
+def validate_container(info, token, runtime, mounts, *, create_args=()):
     host = info['HostConfig']
-    validate_userns(info)
     require(info['Config']['Labels'].get(LABEL) == token, 'container_receipt_mismatch')
     require(host['Privileged'] is False and host['NetworkMode'] == ('none' if runtime else 'bridge')
             and not host.get('PortBindings') and not info['NetworkSettings'].get('Ports'),
@@ -401,8 +406,15 @@ def validate_container(info, token, runtime, mounts):
     require(host['Memory'] == MEMORY and host['MemorySwap'] == MEMORY
             and host['PidsLimit'] == 128 and host['CpuPeriod'] == 100000
             and host['CpuQuota'] == 200000, 'container_resource_mismatch')
+    # Missing/null inspect metadata is not namespace evidence. Only our explicit
+    # private create request allows it, and running containers still need procfs.
+    cgroup_mode = host.get('CgroupnsMode')
+    cgroup_flags = [arg for arg in create_args
+                    if arg == '--cgroupns' or arg.startswith('--cgroupns=')]
     require(host['PidMode'] == 'private' and host['IpcMode'] == 'private'
-            and host['CgroupnsMode'] == 'private', 'container_namespace_mismatch')
+            and (cgroup_mode == 'private' or
+                 (cgroup_mode is None and cgroup_flags == ['--cgroupns=private'])),
+            'container_namespace_mismatch')
     actual = {(m['Source'], m['Destination'], m['RW']) for m in info['Mounts']
               if m['Type'] == 'bind'}
     require(actual == set(mounts), 'unexpected_host_share')
@@ -417,6 +429,9 @@ def validate_container(info, token, runtime, mounts):
                 and 'no-new-privileges' in host['SecurityOpt'], 'runtime_security_mismatch')
     else:
         require(devices == [], 'preparation_device_not_empty')
+    # Last check before the caller releases preparation, probe or boot gates:
+    # both live namespace identities and the exact running PID must survive reread.
+    validate_namespaces(info)
 
 
 class Container:
@@ -622,15 +637,18 @@ def prepare(directory, token):
         with regular(SOURCE / name, 65536) as source:
             write_new(input_dir / name, source.read().decode())
     with Container(directory, token, FEDORA) as container:
-        cid = container.create([*LIMITS, *userns_args(), '--user=0:0',
-                                '--pull=always', '--network=bridge', '--timeout=900',
-                                '--mount', f'type=bind,src={input_dir},dst=/input,ro=true',
-                                '--entrypoint=/bin/bash', FEDORA, '/input/prepare.sh'])
-        validate_container(inspect(cid), token, False, [(str(input_dir), '/input', False)])
+        create_args = [*LIMITS, *userns_args(), '--user=0:0',
+                       '--pull=always', '--network=bridge', '--timeout=900',
+                       '--mount', f'type=bind,src={input_dir},dst=/input,ro=true',
+                       '--entrypoint=/bin/bash', FEDORA, '/input/prepare.sh']
+        cid = container.create(create_args)
+        validate_container(inspect(cid), token, False, [(str(input_dir), '/input', False)],
+                           create_args=create_args)
         container.start()
         running = inspect(cid)
         require(running['State'].get('Running') is True, 'preparation_not_running')
-        validate_container(running, token, False, [(str(input_dir), '/input', False)])
+        validate_container(running, token, False, [(str(input_dir), '/input', False)],
+                           create_args=create_args)
         write_new(input_dir / 'permit', 'namespace_verified\n')
         wait_exit(cid, 900)
         require(source_hash() == fingerprint, 'source_changed_during_preparation')
@@ -662,18 +680,20 @@ def runtime(directory, token, stage, *, boot_authorized=False):
     require(shutil.disk_usage(ROOT).free >= 10 * 1024**3, 'insufficient_overlay_space')
     private_directory(directory / 'work')
     with Container(directory, token, 'sha256:' + identifier(receipt['image_id'])) as container:
-        cid = container.create(runtime_args(receipt['image_id'], directory, stage))
+        create_args = runtime_args(receipt['image_id'], directory, stage)
+        cid = container.create(create_args)
         mounts = [(str(ROOT / 'base.qcow2'), '/base/base.qcow2', False),
                   (str(directory / 'work'), '/work', True)]
-        validate_container(inspect(cid), token, True, mounts)
+        validate_container(inspect(cid), token, True, mounts, create_args=create_args)
         container.start()
         running = inspect(cid)
         require(running['State'].get('Running') is True, 'runtime_not_running')
-        validate_container(running, token, True, mounts)
+        validate_container(running, token, True, mounts, create_args=create_args)
         podman('exec', cid, 'python3', '-I', '/opt/omanest-vm/guest.py', 'probe')
         if stage == 'boot':
             require(probe_binding(receipt) == binding, 'probe_inputs_changed_during_run')
             require_probe(binding)
+            validate_container(running, token, True, mounts, create_args=create_args)
             podman('exec', cid, 'python3', '-I', '/opt/omanest-vm/guest.py', 'permit')
             deadline = time.monotonic() + 300
             while time.monotonic() < deadline:

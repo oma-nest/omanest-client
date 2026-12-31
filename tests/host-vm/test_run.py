@@ -496,20 +496,227 @@ class CommandsAndIsolation(NoExecution):
         self.assertIn('--remote=false', runner.PODMAN)
 
 
-class UserNamespaces(NoExecution):
+class Namespaces(NoExecution):
     @contextmanager
     def kernel(self, info):
         values = {f'/proc/4242/{name}': f'0 {value} 1\n1 100000 65536\n'
                   for name, value in (('uid_map', 1000), ('gid_map', 1000))}
         private = Mock(st_dev=4, st_ino=10)
         host = Mock(st_dev=4, st_ino=11)
+        read_text, stat = runner.Path.read_text, runner.Path.stat
+
+        def namespace(path):
+            if str(path) in ('/proc/self/ns/user', '/proc/self/ns/cgroup'):
+                return host
+            return private if str(path).startswith('/proc/') else stat(path)
+
         with patch.object(runner.Path, 'read_text', autospec=True,
-                          side_effect=lambda path: values[str(path)]), \
-                patch.object(runner.Path, 'stat', autospec=True,
-                             side_effect=lambda path: host if str(path) == '/proc/self/ns/user'
-                             else private) as namespace, \
+                          side_effect=lambda path: values[str(path)] if str(path).startswith('/proc/')
+                          else read_text(path)), \
+                patch.object(runner.Path, 'stat', autospec=True, side_effect=namespace) as ns, \
                 patch.object(runner, 'inspect', return_value=info) as inspect:
-            yield values, namespace, inspect, private
+            yield values, ns, inspect, private
+
+    def test_prestart_cgroup_omission_requires_explicit_private_create_request(self):
+        for runtime in (False, True):
+            for omitted in (False, True):
+                info = inspection(runtime)
+                info['HostConfig']['CgroupnsMode'] = None
+                if omitted:
+                    del info['HostConfig']['CgroupnsMode']
+                with self.subTest(runtime=runtime, omitted=omitted), \
+                        patch.object(runner.Path, 'stat', side_effect=AssertionError('prestart procfs')), \
+                        patch.object(runner, 'inspect', side_effect=AssertionError('prestart reread')):
+                    runner.validate_container(info, TOKEN, runtime, [], create_args=runner.LIMITS)
+                    for args in ((), ['--cgroupns=host'], ['--cgroupns', 'private'],
+                                 ['--cgroupns=private', '--cgroupns=host'],
+                                 ['--cgroupns=private', '--cgroupns', 'host'],
+                                 ['--cgroupns=private'] * 2):
+                        with self.subTest(args=args), self.assertRaisesRegex(
+                                runner.Blocked, 'container_namespace_mismatch'):
+                            runner.validate_container(info, TOKEN, runtime, [], create_args=args)
+
+    def test_cgroup_explicit_shared_or_unknown_inspection_always_denies(self):
+        for status in ('created', 'running'):
+            for mode in ('host', 'shared', 'container:' + CID, 'ns:/proc/1/ns/cgroup',
+                         '', 'unknown', False, [], {}):
+                info = inspection(status=status)
+                info['HostConfig']['CgroupnsMode'] = mode
+                with self.subTest(status=status, mode=mode), self.assertRaisesRegex(
+                        runner.Blocked, 'container_namespace_mismatch'):
+                    runner.validate_container(info, TOKEN, True, [], create_args=runner.LIMITS)
+
+    def test_running_private_cgroup_requires_kernel_proof_even_with_private_inspection(self):
+        for runtime in (False, True):
+            for mode in ('private', None, 'omitted'):
+                info = inspection(runtime, status='running')
+                info['HostConfig']['CgroupnsMode'] = mode
+                if mode == 'omitted':
+                    del info['HostConfig']['CgroupnsMode']
+                with self.subTest(runtime=runtime, mode=mode), self.kernel(info) as (_, ns, reread, _):
+                    runner.validate_container(info, TOKEN, runtime, [], create_args=runner.LIMITS)
+                    self.assertEqual([str(call.args[0]) for call in ns.call_args_list], [
+                        '/proc/4242/ns/user', '/proc/self/ns/user',
+                        '/proc/4242/ns/cgroup', '/proc/self/ns/cgroup',
+                        '/proc/4242/ns/user', '/proc/4242/ns/cgroup'])
+                    reread.assert_called_once_with(CID)
+
+    def test_running_host_changed_or_unreadable_cgroup_denies(self):
+        for mode in ('private', None):
+            for fault in ('host', 'changed', 'device_changed', 'unreadable', 'reread_unreadable'):
+                info = inspection(status='running')
+                info['HostConfig']['CgroupnsMode'] = mode
+                with self.subTest(mode=mode, fault=fault), self.kernel(info) as (_, ns, _, _):
+                    original = ns.side_effect
+                    reads = 0
+                    def namespace(path):
+                        nonlocal reads
+                        if str(path) == '/proc/4242/ns/cgroup':
+                            reads += 1
+                            if fault == 'host':
+                                return Mock(st_dev=4, st_ino=11)
+                            if fault == 'changed' and reads == 2:
+                                return Mock(st_dev=4, st_ino=12)
+                            if fault == 'device_changed' and reads == 2:
+                                return Mock(st_dev=5, st_ino=10)
+                            if fault == 'unreadable' or (fault == 'reread_unreadable' and reads == 2):
+                                raise OSError('fictional procfs denial')
+                        return original(path)
+                    ns.side_effect = namespace
+                    with self.assertRaises((runner.Blocked, OSError)):
+                        runner.validate_container(info, TOKEN, True, [], create_args=runner.LIMITS)
+
+    def test_running_cgroup_reread_rejects_pid_state_config_and_image_changes(self):
+        for field, value in (('State', dict(inspection(status='running')['State'], Pid=4243)),
+                             ('State', inspection(status='exited')['State']),
+                             ('HostConfig', dict(inspection()['HostConfig'], CgroupnsMode='host')),
+                             ('Config', {'Labels': {runner.LABEL: 'changed'}}),
+                             ('Image', 'sha256:' + 'e' * 64)):
+            info = inspection(status='running')
+            info['HostConfig']['CgroupnsMode'] = None
+            with self.subTest(field=field), self.kernel(info) as (_, _, reread, _):
+                reread.return_value = dict(info, **{field: value})
+                with self.assertRaisesRegex(runner.Blocked, 'namespace_changed'):
+                    runner.validate_container(info, TOKEN, True, [], create_args=runner.LIMITS)
+
+    def test_cgroup_denial_preserves_exact_nonforce_cleanup(self):
+        with lifecycle_fixture() as (container, control, calls, directory):
+            info = control['info']
+            info['HostConfig']['CgroupnsMode'] = None
+            with self.kernel(info) as (_, ns, _, _):
+                original = ns.side_effect
+                ns.side_effect = lambda path: Mock(st_dev=4, st_ino=11) \
+                    if str(path) == '/proc/4242/ns/cgroup' else original(path)
+                with self.assertRaisesRegex(runner.Blocked, 'host_cgroup_namespace_rejected'):
+                    with container:
+                        container.create([*runner.LIMITS, 'sha256:' + IMAGE])
+                        runner.validate_container(info, TOKEN, True, [], create_args=runner.LIMITS)
+                        container.start()
+                        runner.validate_container(info, TOKEN, True, [], create_args=runner.LIMITS)
+            self.assertFalse(control['exists'])
+            self.assertEqual([call.args for call in calls.call_args_list][-3:], [
+                ('stop', '--time=5', CID), ('rm', CID), ('container', 'exists', CID)])
+            for name in ('resolved-container.json', 'start-intent.json',
+                         'stop-intent.json', 'remove-intent.json'):
+                self.assertTrue((directory / name).exists())
+
+    def test_real_namespace_checks_precede_preparation_permit(self):
+        for fault in (None, 'host', 'changed'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                directory = root / 'run'
+                directory.mkdir()
+                info = inspection(False)
+                info['HostConfig']['CgroupnsMode'] = None
+                info['Mounts'] = [{'Type': 'bind', 'Source': str(directory / 'input'),
+                                   'Destination': '/input', 'RW': False}]
+                container = MagicMock()
+                container.__enter__.return_value = container
+                container.__exit__.return_value = False
+                container.create.return_value = CID
+                container.start.side_effect = lambda: info.update(State=inspection(status='running')['State'])
+                with self.kernel(info) as (_, ns, reread, _), \
+                        patch.object(runner, 'ROOT', root), \
+                        patch.object(runner, 'Container', return_value=container), \
+                        patch.object(runner, 'wait_exit') as wait, \
+                        patch.object(runner, 'podman', return_value=completed(output=IMAGE.encode())) as podman:
+                    original = ns.side_effect
+                    reads = 0
+                    def namespace(path):
+                        nonlocal reads
+                        if str(path) == '/proc/4242/ns/cgroup':
+                            self.assertFalse((directory / 'input/permit').exists())
+                            reads += 1
+                            if fault == 'host' or (fault == 'changed' and reads == 2):
+                                return Mock(st_dev=4, st_ino=11)
+                        return original(path)
+                    ns.side_effect = namespace
+                    def waited(*_args):
+                        self.assertEqual(reads, 2)
+                        self.assertEqual((directory / 'input/permit').read_text(), 'namespace_verified\n')
+                    wait.side_effect = waited
+                    if fault:
+                        with self.assertRaises(runner.Blocked):
+                            runner.prepare(directory, TOKEN)
+                        self.assertFalse((directory / 'input/permit').exists())
+                        self.assertFalse((root / 'image.json').exists())
+                        wait.assert_not_called()
+                        podman.assert_not_called()
+                    else:
+                        runner.prepare(directory, TOKEN)
+                        wait.assert_called_once_with(CID, 900)
+                        podman.assert_called_once_with('commit', '--pause=false', CID, timeout=120)
+                    container.__exit__.assert_called_once()
+
+    def test_real_namespace_checks_gate_probe_and_recheck_before_boot_permit(self):
+        validate = runner.validate_container
+        for stage in ('probe', 'boot'):
+            for fault in (None, 'host', 'changed', 'after_probe'):
+                if stage == 'probe' and fault == 'after_probe':
+                    continue
+                with self.subTest(stage=stage, fault=fault), runtime_fixture() as (
+                        root, directory, prepared, container, podman):
+                    runner.publish_probe(runner.probe_binding(prepared))
+                    info = inspection()
+                    info['HostConfig']['CgroupnsMode'] = None
+                    info['Mounts'] = [
+                        {'Type': 'bind', 'Source': str(root / 'base.qcow2'),
+                         'Destination': '/base/base.qcow2', 'RW': False},
+                        {'Type': 'bind', 'Source': str(directory / 'work'),
+                         'Destination': '/work', 'RW': True}]
+                    container.start.side_effect = lambda: info.update(State=inspection(status='running')['State'])
+                    with self.kernel(info) as (_, ns, reread, _), \
+                            patch.object(runner, 'validate_container', wraps=validate):
+                        original = ns.side_effect
+                        reads = 0
+                        executions = []
+                        def namespace(path):
+                            nonlocal reads
+                            if str(path) == '/proc/4242/ns/cgroup':
+                                reads += 1
+                                self.assertNotIn('permit', executions)
+                                if (fault == 'host' or (fault == 'changed' and reads == 2)
+                                        or (fault == 'after_probe' and reads == 4)):
+                                    return Mock(st_dev=4, st_ino=11)
+                            return original(path)
+                        ns.side_effect = namespace
+                        def execute(*args, **_kwargs):
+                            self.assertEqual(args[:2], ('exec', CID))
+                            executions.append(args[-1])
+                            self.assertEqual(reads, 2 if args[-1] == 'probe' else 4)
+                            return completed()
+                        podman.side_effect = execute
+                        if fault:
+                            with self.assertRaises(runner.Blocked):
+                                runner.runtime(directory, TOKEN, stage, boot_authorized=stage == 'boot')
+                            self.assertEqual(executions, ['probe'] if fault == 'after_probe' else [])
+                            if stage == 'probe':
+                                self.assertFalse((root / 'probe.json').exists())
+                        else:
+                            runner.runtime(directory, TOKEN, stage, boot_authorized=stage == 'boot')
+                            self.assertEqual(executions, ['probe', 'permit', 'ssh']
+                                             if stage == 'boot' else ['probe'])
+                        container.__exit__.assert_called_once()
 
     def test_default_maps_with_default_inspection_and_explicit_maps(self):
         for runtime in (False, True):
@@ -528,14 +735,14 @@ class UserNamespaces(NoExecution):
             info = inspection()
             info['HostConfig']['UsernsMode'] = mode
             with self.subTest(mode=mode), self.assertRaises(runner.Blocked):
-                runner.validate_userns(info)
+                runner.validate_namespaces(info)
         for mapping in (None, {}, [], {'UidMap': [], 'GidMap': []},
                         {'UidMap': ['0:0:4294967295'], 'GidMap': ['0:0:4294967295']},
                         {'UidMap': ['0:0:65537'], 'GidMap': ['0:0:65537']}):
             info = inspection()
             info['HostConfig']['IDMappings'] = mapping
             with self.subTest(mapping=mapping), self.assertRaises(runner.Blocked):
-                runner.validate_userns(info)
+                runner.validate_namespaces(info)
         for key in ('UidMap', 'GidMap'):
             for bad in (['0:1001:1', '1:100000:65536'], ['0:1000:1', '1:200000:65536'],
                         ['0:1000:1'], ['0:1000:1', '1:100000:65535']):
@@ -545,11 +752,11 @@ class UserNamespaces(NoExecution):
                     'GidMap': ['0:1000:1', '1:100000:65536']}
                 info['HostConfig']['IDMappings'][key] = bad
                 with self.subTest(key=key, bad=bad), self.assertRaises(runner.Blocked):
-                    runner.validate_userns(info)
+                    runner.validate_namespaces(info)
         info = inspection()
         info['HostConfig']['UsernsMode'] = 'private'
         with self.assertRaisesRegex(runner.Blocked, 'unknown'):
-            runner.validate_userns(info)
+            runner.validate_namespaces(info)
 
     def test_kernel_maps_must_match_even_when_inspection_claims_default(self):
         info = inspection(status='running')
@@ -559,16 +766,16 @@ class UserNamespaces(NoExecution):
                 with self.subTest(name=name, bad=bad), self.kernel(info) as (values, _, _, _):
                     values[f'/proc/4242/{name}'] = bad
                     with self.assertRaisesRegex(runner.Blocked, 'kernel_id_mapping'):
-                        runner.validate_userns(info)
+                        runner.validate_namespaces(info)
         with self.kernel(info) as (_, namespace, _, private):
             namespace.side_effect = None
             namespace.return_value = private
             with self.assertRaisesRegex(runner.Blocked, 'host_user_namespace'):
-                runner.validate_userns(info)
+                runner.validate_namespaces(info)
         for pid in (None, 0, True, '4242'):
             info['State']['Pid'] = pid
             with self.assertRaisesRegex(runner.Blocked, 'pid_unknown'):
-                runner.validate_userns(info)
+                runner.validate_namespaces(info)
 
     def test_process_change_or_unreadable_mapping_denies(self):
         info = inspection(status='running')
@@ -577,10 +784,10 @@ class UserNamespaces(NoExecution):
             changed['State']['Pid'] += 1
             inspect.return_value = changed
             with self.assertRaisesRegex(runner.Blocked, 'namespace_changed'):
-                runner.validate_userns(info)
+                runner.validate_namespaces(info)
         with self.kernel(info), patch.object(runner.Path, 'read_text', side_effect=OSError):
             with self.assertRaises(OSError):
-                runner.validate_userns(info)
+                runner.validate_namespaces(info)
 
     def test_expected_maps_use_separate_local_uid_gid_and_reject_root(self):
         with patch.object(runner.os, 'getuid', return_value=1000) as uid, \
@@ -1430,8 +1637,9 @@ class CleanupAndStages(NoExecution):
                 calls.append(args)
                 return completed(output=('sha256:' + IMAGE + '\n').encode())
 
-            def validated(*_args):
+            def validated(*_args, **_kwargs):
                 self.assertFalse((directory / 'input/permit').exists())
+                self.assertEqual(_kwargs['create_args'], container.create.call_args.args[0])
 
             def waited(*_args):
                 self.assertEqual(validate.call_count, 2)
@@ -1561,7 +1769,7 @@ class CleanupAndStages(NoExecution):
                                  'uefi_ssh_proven_lifecycle_unverified')
             stages = [args[-1] for args in calls if args[0] == 'exec']
             self.assertEqual(stages, ['probe', 'permit', 'ssh'])
-            self.assertEqual(validate.call_count, 2)
+            self.assertEqual(validate.call_count, 3)
             wait.assert_called_once_with(CID, 15)
             self.assertTrue(removed)
 

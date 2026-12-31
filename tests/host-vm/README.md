@@ -140,6 +140,19 @@ must expose exact cgroup v2 values `memory.max=5368709120`, `memory.swap.max=0`,
 stop execution; no silent warning or best-effort limit is accepted. QEMU has
 exactly **2 vCPUs and initially 3072 MiB guest RAM**, `-accel kvm` only.
 
+Both create commands fix `--cgroupns=private`. Inspection must report `private`,
+or may omit/null `HostConfig.CgroupnsMode` only when the actual create arguments
+contain exactly that explicit option without a competing cgroup namespace flag.
+Empty, host, shared and other explicit modes reject. Omitted/null metadata is
+only sufficient for the prestart check, not proof of isolation. Before releasing
+the preparation permit or executing the runtime probe, the launcher checks
+`/proc/PID/ns/cgroup` for the exact inspected running PID against the launcher's
+`/proc/self/ns/cgroup`. Their device/inode identities must differ. The container's
+user and cgroup namespace identities must remain unchanged across an immediate
+inspection/procfs reread with the same running PID, configuration and image.
+Unreadable or changed evidence blocks progress. Boot repeats this validation
+after its probe and receipt checks, immediately before the boot permit.
+
 Both stages omit `--userns=private` and use the rootless default, with independent
 checks before package installation or VM disk/boot mutation. The supported map
 contract is exactly `0 HOST_ID 1` followed by `1 100000 65536`, for **both** UID
@@ -428,3 +441,41 @@ doctests), `cargo clippy --workspace --all-targets --locked --offline -- -D warn
 and `git diff --check` passed. Existing Rust HTTP tests use local loopback
 fixtures; no external network or target execution was performed. Diff review
 confirmed only the three already modified files listed above remain changed.
+
+## Third reported target mismatch: null cgroup namespace metadata (2026-12-30)
+
+Parent-provided evidence, not execution by this correction: the approved laptop
+`prepare` at commit `307d1bd` failed with `proof_failed_preserve_project`, while
+exact cleanup succeeded. The run directory contained `resolved-container.json`
+and `remove-intent.json`, with no `start-intent.json`; the exact container was
+absent. This is a prestart failure, not a package preparation or VM result.
+
+A separate bounded create-only diagnostic using the same flags and bind mount
+reported `HostConfig.CgroupnsMode=null` on Podman 6.2.1 despite explicit
+`--cgroupns=private`. All other relevant inspection fields matched. That diagnostic
+container was never started, was removed only by exact full ID without force,
+and its absence was verified. This establishes the observed inspection schema;
+it does not establish the running container's actual cgroup namespace.
+
+The correction accepts only the narrowly gated omission described above and
+requires live kernel namespace separation and a stable reread before releasing
+preparation/probe/boot gates. Existing user mappings, resource/device/network and
+mount checks, image identity, exact cleanup and receipt gates remain in place.
+The launcher source change invalidates existing probe receipts. No laptop access,
+SSH, Podman, KVM or VM execution, commit, push or PR operation was performed for
+this correction. A separately approved target run is still needed to verify
+procfs access, running isolation, package preparation, probe and boot; no lifecycle
+or shared-computer support is claimed.
+
+Local correction validation: the three `unittest discover` commands above passed
+90 host-vm, 25 account-preview and 22 service-boundary tests (137 total).
+New cases cover omitted/null prestart metadata with and without the fixed private
+request, explicit shared/unknown modes, live private/host/changed/unreadable
+namespaces, PID/configuration/image reread changes, preparation/probe/boot gate
+order and exact non-force cleanup after a running namespace denial.
+Python compilation, `bash -n tests/host-vm/prepare.sh`, `cargo fmt --all --check`,
+`cargo test --workspace --locked --offline` (120 tests plus two compile-fail
+doctests), `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+and `git diff --check` passed. Rust HTTP fixtures use local loopback; the namespace
+and container tests are mocked. Diff review found changes only to `run.py`,
+`test_run.py` and this README on the existing PR #8 branch.
