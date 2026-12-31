@@ -27,6 +27,7 @@ cargo build --locked
 | `profiles` | Show cached names, layouts, requested pause state, minutes and allowed apps/sites. Treat output as private. |
 | `account-preview` | Fetch policy and complete UID approvals online; print only the effective UID’s selected profile/rules with **PREVIEW NOT ENFORCED**. No identity arguments or offline fallback. |
 | `sync` | Fetch once. Exit unsuccessfully on a rejected policy, connectivity failure, access denial or storage error. |
+| `sync-website-mode` | Opt in once to the #238 `website-mode-v1` envelope. Require explicit `approved-only` semantics; reject incompatible or legacy responses without fallback. |
 | `watch [SECONDS]` | Poll immediately, then every 15 seconds by default (1–3600). Back off on connectivity and policy errors. Stop on local errors or denied access. |
 | `doctor` | Check local state access and `/healthz` on the saved port, or 8787 before enrollment. This does not authenticate the device. |
 | `version` | Print the build version. |
@@ -41,6 +42,60 @@ cargo build --locked
 ## Development
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
+
+### Fizzy #238: opt-in website-mode wire preview
+
+After ordinary enrollment, `omanest sync-website-mode` requests exactly
+`GET /api/policy?format=website-mode-v1`. `Hub::policy_website_mode` strictly decodes
+`{"wireVersion":1,"websiteMode":"approved-only","policy":{...}}`; the agent
+then validates the schema-1 policy against the enrolled device and cached
+device/profile revisions before replacing the snapshot. Unknown/missing versions
+or modes, duplicate/unknown envelope fields, wrong devices, stale/conflicting
+rules and a plain legacy response are rejected. There is no silent downgrade or
+second fetch. Auth denial clears enrollment and cache as in default sync; other
+failures preserve them. The 1 MiB limit, loopback authority, disabled proxies and
+redirects, five-second HTTP timeout and single-writer storage remain in use.
+
+This is the smallest missing policy field: it explicitly names the approved-only
+meaning of existing `allowedHosts`. Each entry is a lowercase hostname; an empty
+list has zero approved entries. The mode does not turn the list into a blocklist
+or grant unrestricted browsing. Host/subdomain matching, redirects and browser
+restrictions are not implemented here. Layouts, allowances, app lists and pause
+remain requested rules, not enforced permissions.
+
+`wireVersion` versions the envelope; `policy.schemaVersion` stays 1, independently
+of device/profile edit revisions. Only the validated policy body is saved in the
+existing state shape. Opening an old cache does not rewrite it. The mode is an
+invariant of this wire version, not a new stored field or persistent enrollment
+option. Default enrollment, `sync`, `watch` and `account-preview` retain their
+legacy endpoints. Every opt-in invocation requires the versioned response.
+
+The shared design fixture, signed verifier/fixtures, account-binding types and
+service probes are unchanged. Blocked-sites mode, schedules and grants remain
+missing. A future mode changing rule meaning requires explicit policy/cache
+migration and legacy-client compatibility decisions. This unsigned HTTP preview
+adds no authenticated delivery, protected rollback resistance, trusted account
+binding, applied ACK, access grant or enforcement.
+
+Verification uses two distinct layers:
+
+- `cargo test -p omanest-agent --locked website_mode -- --nocapture` tests the
+  opt-in path with bounded synthetic loopback HTTP responses, including malformed
+  envelopes, wrong-device and stale/conflict rejection, byte-preserved state on
+  rejection, empty lists, default-sync compatibility and denial cleanup.
+- The companion Hub's `TestWebsiteModeClientIntegration` uses its actual handler
+  and this worktree's built CLI, with fictional profiles, an ephemeral loopback
+  listener and disposable storage. Build with `cargo build -p omanest-cli --locked`,
+  then in the Hub worktree run
+  `OMANEST_238_CLIENT_BIN=/absolute/path/to/omanest-client-238/target/debug/omanest go test -race ./... -run TestWebsiteMode -count=1 -timeout=90s -v`.
+  It checks legacy enrollment, opt-in fetching, latest-state convergence after two
+  edits, sibling isolation, empty lists, repeat reads, revocation and absence of
+  ACK/fallback. It is skipped when the explicit binary path is absent.
+
+Local RED→GREEN on 2026-12-31: the focused client test failed for the missing
+opt-in method, and the actual-Hub integration failed for the missing command;
+both then passed. These checks establish desired-rule download/cache behavior
+only. No Docker/VM deployment, privileged host action or enforcement was tested.
 
 ### Fizzy #237: experimental pinned HTTPS API
 

@@ -322,3 +322,124 @@ fn online_preview_never_uses_offline_user_owned_cache_or_missing_enrollment() {
     std::fs::remove_file(store.0.join("state.json")).unwrap();
     assert!(store.account_preview().is_err());
 }
+
+#[test]
+fn website_mode_sync_preserves_schema_one_and_rejects_incompatible_envelopes() {
+    let mut latest = serde_json::to_value(policy()).unwrap();
+    latest["revision"] = json!(9);
+    latest["profiles"][0]["revision"] = json!(5);
+    latest["profiles"][0]["paused"] = json!(false);
+    latest["profiles"][0]["allowedHosts"] = json!(["latest.example"]);
+    let envelope = |p: Value| json!({"wireVersion":1,"websiteMode":"approved-only","policy":p});
+    let (port, server) = endpoint(vec![(200, envelope(latest.clone()).to_string())]);
+    let (_tmp, store, before) = stored(port);
+    let original = serde_json::to_value(store.load().unwrap().unwrap()).unwrap();
+    assert_eq!(std::fs::read(store.0.join("state.json")).unwrap(), before);
+    // Reconnect skips an intermediate edit and accepts only latest resumed rules.
+    let result = store.sync_website_mode();
+    assert_eq!(
+        server.join().unwrap(),
+        ["GET /api/policy?format=website-mode-v1 HTTP/1.1"]
+    );
+    assert_eq!(result.unwrap(), 9);
+    let cached = serde_json::to_value(store.load().unwrap().unwrap().policy.unwrap()).unwrap();
+    assert_eq!(cached, latest);
+    assert_eq!(cached["profiles"][1], original["policy"]["profiles"][1]);
+
+    for mutation in 0..14 {
+        let mut next = envelope(latest.clone());
+        match mutation {
+            0 => next["wireVersion"] = json!(2),
+            1 => next["websiteMode"] = json!("blocked-sites"),
+            2 => {
+                next.as_object_mut().unwrap().remove("websiteMode");
+            }
+            3 => next["policy"]["schemaVersion"] = json!(2),
+            4 => next["policy"]["deviceId"] = json!("s".repeat(43)),
+            5 => next["policy"]["revision"] = json!(6),
+            6 => {
+                next["policy"]["revision"] = json!(7);
+                next["policy"]["profiles"][0]["paused"] = json!(false);
+            }
+            7 => {
+                next["policy"]["profiles"][1]["allowedHosts"] = json!(["changed.example"]);
+            }
+            8 => next["extra"] = json!(true),
+            9 => next = latest.clone(), // Old Hub ignored negotiation: no silent downgrade.
+            10 => next["policy"]["profiles"][0]["revision"] = json!(2),
+            11 => next["websiteMode"] = Value::Null,
+            12 => {
+                next.as_object_mut().unwrap().remove("wireVersion");
+            }
+            _ => {
+                next.as_object_mut().unwrap().remove("policy");
+            }
+        }
+        let (port, server) = endpoint(vec![(200, next.to_string())]);
+        let (_tmp, store, before) = stored(port);
+        assert!(
+            matches!(store.sync_website_mode(), Err(crate::SyncError::Rejected)),
+            "mutation {mutation}"
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            ["GET /api/policy?format=website-mode-v1 HTTP/1.1"]
+        );
+        assert_eq!(
+            std::fs::read(store.0.join("state.json")).unwrap(),
+            before,
+            "rejected response changed state: {mutation}"
+        );
+    }
+}
+
+#[test]
+fn website_mode_empty_approved_list_and_legacy_sync_remain_distinct() {
+    let mut next = serde_json::to_value(policy()).unwrap();
+    next["revision"] = json!(8);
+    next["profiles"][0]["revision"] = json!(4);
+    next["profiles"][0]["allowedHosts"] = json!([]);
+    let envelope = json!({"wireVersion":1,"websiteMode":"approved-only","policy":next});
+    let (port, server) = endpoint(vec![(200, envelope.to_string()), (200, next.to_string())]);
+    let (_tmp, store, _) = stored(port);
+    assert_eq!(store.sync_website_mode().unwrap(), 8);
+    let cached = store.load().unwrap().unwrap().policy.unwrap();
+    // Empty approved-only means zero approved entries, never an unrestricted mode.
+    assert!(cached.profiles[0].allowed_hosts.is_empty());
+    assert_eq!(cached.profiles[1].allowed_hosts, ["games.example"]);
+    assert_eq!(store.sync().unwrap(), 8);
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            "GET /api/policy?format=website-mode-v1 HTTP/1.1",
+            "GET /api/policy HTTP/1.1",
+        ]
+    );
+    let saved = serde_json::to_value(store.load().unwrap().unwrap()).unwrap();
+    assert_eq!(saved["policy"], next);
+    assert_eq!(saved.as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn website_mode_denial_cleans_enrollment_and_other_errors_preserve_it() {
+    for (status, body) in [
+        (401, "{}"),
+        (403, "{}"),
+        (500, "{}"),
+        (302, "{}"),
+        (200, "invalid"),
+    ] {
+        let (port, server) = endpoint(vec![(status, body.into())]);
+        let (_tmp, store, before) = stored(port);
+        assert!(store.sync_website_mode().is_err());
+        assert_eq!(
+            server.join().unwrap(),
+            ["GET /api/policy?format=website-mode-v1 HTTP/1.1"]
+        );
+        if matches!(status, 401 | 403) {
+            assert!(store.load().unwrap().is_none());
+        } else {
+            assert_eq!(std::fs::read(store.0.join("state.json")).unwrap(), before);
+        }
+    }
+}

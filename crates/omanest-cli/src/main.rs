@@ -135,6 +135,7 @@ fn show(cmd: &str) -> Result<(), String> {
 const HELP: &str = "OmaNest • local preview (no enforcement)
   omanest enroll [--port PORT]  Pair via hidden prompt or stdin; default port 8787
   omanest sync                  Fetch the latest assigned rules once
+  omanest sync-website-mode     Fetch once with explicit approved-only negotiation
   omanest watch [SECONDS]       Poll in the foreground (default 15, minimum 1)
   omanest status                Show local enrollment and cache status
   omanest profiles              List downloaded rules, even offline
@@ -165,6 +166,12 @@ fn run() -> Result<(), String> {
         ["sync"] => {
             let rev = open()?.sync().map_err(|e| e.to_string())?;
             println!("Revision {rev} downloaded • preview only, not enforced");
+        }
+        ["sync-website-mode"] => {
+            let rev = open()?.sync_website_mode().map_err(|e| e.to_string())?;
+            println!(
+                "Revision {rev} downloaded • approved-only website rules • preview only, not enforced"
+            );
         }
         ["watch"] => return watch(15),
         ["watch", value] => return watch(value.parse().map_err(|_| "Invalid interval")?),
