@@ -43,6 +43,23 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #241: local synthetic time-accounting model
+
+The [test-only accounting model](tests/time-accounting/README.md) exercises active,
+unlocked elapsed time, inactive exclusions, journal reopen, duplicate events,
+per-profile/per-device daily counters, household midnight and DST, and persistent
+clock-suspect blocking with synthetic recovery. It is compiled only for agent unit
+tests and uses disposable files; caller timestamps, recovery enums and its separate
+test witness establish no real authority or protected storage. Unknown active crash
+tails conservatively exhaust affected daily budgets without inventing usage totals.
+Initial creation requires an independently retained, one-use synthetic bootstrap
+decision; missing journals never justify a fresh allowance on their own. Co-restored
+journal/witness bytes can still expose old allowance after a new epoch, equal forged
+timestamps evade clock checks, and forged recovery enums clear suspicion. Tests
+demonstrate these unsolved limits; the bootstrap input itself is not protected.
+There is no OS integration, enforcement, access grant or applied ACK. The HTTP
+preview, CLI/state format, verified-policy and account-binding APIs are unchanged.
+
 ### Fizzy #238: opt-in website-mode wire preview
 
 After ordinary enrollment, `omanest sync-website-mode` requests exactly
