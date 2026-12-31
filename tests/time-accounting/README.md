@@ -147,7 +147,7 @@ failure before writing, during a record, before synchronization and after
 synchronization but before publishing state. These are synthetic cuts; they do
 not prove power-loss guarantees of a filesystem or storage device.
 
-## Verification
+## Earlier local validation snapshot
 
 Local environment: Rust 1.101.0, `aarch64-apple-darwin`, 2026-12-31. No dependencies
 or lockfile changed. The focused suite uses only synthetic events and temporary
@@ -210,5 +210,9 @@ device/configuration, corrupt records and restore/witness limitations.
 These are close/reopen and injected-clock simulations, **not physical reboot or
 Omarchy acceptance evidence**. The shared-computer release gates, real switching
 accounts, offline policy expiry, trusted-time recovery, parent recovery, uninstall
-and any enforcement remain unverified. No VM, laptop SSH, deployment, production
-credential changes, commit, push, PR or merge is part of #241's local work.
+and any enforcement remain unverified. The earlier local validation snapshot
+included no VM, laptop SSH, deployment, production credential changes, commit,
+push, PR or merge.
+
+Since that snapshot, the parent committed `6a1958ad` and published the branch under
+Mark's card-specific approval. PR creation and CI remain pending.
