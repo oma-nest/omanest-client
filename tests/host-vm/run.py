@@ -29,7 +29,7 @@ LABEL = 'org.omanest.proof240'
 MEMORY = 5368709120
 LIMITS = ['--memory=5g', '--memory-swap=5g', '--cpu-period=100000',
           '--cpu-quota=200000', '--pids-limit=128', '--cgroupns=private',
-          '--pid=private', '--ipc=private', '--uts=private', '--userns=private',
+          '--pid=private', '--ipc=private', '--uts=private',
           '--ulimit=core=0:0', '--log-driver=none', '--http-proxy=false']
 
 
@@ -39,6 +39,10 @@ class Blocked(Exception):
 
 class Unverified(Blocked):
     """A possibly created container has not been proven absent."""
+
+
+class CreateFailed(Blocked):
+    """Create command failed; this is not proof of container absence."""
 
 
 def require(condition, reason):
@@ -323,8 +327,71 @@ def inspect(cid):
     return items[0]
 
 
+def expected_id_maps():
+    # Narrow target contract: default rootless mapping, no CLI/config override.
+    # A different subordinate allocation requires a reviewed contract change.
+    ids = (os.getuid(), os.getgid())
+    require(all(0 < value < 100000 for value in ids), 'unsupported_host_ids')
+    return [[[0, value, 1], [1, 100000, 65536]] for value in ids]
+
+
+def userns_args():
+    uid, gid = expected_id_maps()
+    return [f'--env=OMANEST_HOST_UID={uid[0][1]}',
+            f'--env=OMANEST_HOST_GID={gid[0][1]}']
+
+
+def validate_userns(info):
+    host = info['HostConfig']
+    mode = host.get('UsernsMode')
+    require(mode in ('', 'private'), 'container_user_namespace_mismatch')
+    expected = expected_id_maps()
+    mappings = host.get('IDMappings')
+    if mappings is None:
+        # Podman may omit mappings for its outer default rootless namespace.
+        # This alone is NOT proof: the running PID must pass the kernel check.
+        require(mode == '' and 'IDMappings' not in host, 'container_id_mapping_unknown')
+    else:
+        require(type(mappings) is dict and mappings == {
+            key: [':'.join(map(str, row)) for row in rows]
+            for key, rows in zip(('UidMap', 'GidMap'), expected)
+        }, 'container_id_mapping_mismatch')
+    state = info['State']
+    if state.get('Running') is True:
+        require(state.get('Status') == 'running', 'container_user_namespace_not_running')
+        pid = state.get('Pid')
+        require(type(pid) is int and pid > 0, 'container_pid_unknown')
+        process = Path('/proc') / str(pid)
+        namespace = (process / 'ns/user').stat()
+        host_namespace = Path('/proc/self/ns/user').stat()
+        require((namespace.st_dev, namespace.st_ino) !=
+                (host_namespace.st_dev, host_namespace.st_ino),
+                'host_user_namespace_rejected')
+        for name, rows in zip(('uid_map', 'gid_map'), expected):
+            actual = [line.split() for line in (process / name).read_text().splitlines()]
+            require(actual == [[str(value) for value in row] for row in rows],
+                    'container_kernel_id_mapping_mismatch')
+        # Do not release a gate using evidence for an exited/replaced process.
+        current = inspect(info['Id'])
+        current_namespace = (process / 'ns/user').stat()
+        require(current['State'].get('Running') is True
+                and current['State'].get('Status') == 'running'
+                and current['State'].get('Pid') == pid
+                and current['HostConfig'] == host
+                and current['Config'] == info['Config']
+                and current['Image'] == info['Image']
+                and (current_namespace.st_dev, current_namespace.st_ino) ==
+                (namespace.st_dev, namespace.st_ino),
+                'container_user_namespace_changed')
+    else:
+        require(state.get('Running') is False
+                and state.get('Status') in ('created', 'configured'),
+                'container_user_namespace_not_running')
+
+
 def validate_container(info, token, runtime, mounts):
     host = info['HostConfig']
+    validate_userns(info)
     require(info['Config']['Labels'].get(LABEL) == token, 'container_receipt_mismatch')
     require(host['Privileged'] is False and host['NetworkMode'] == ('none' if runtime else 'bridge')
             and not host.get('PortBindings') and not info['NetworkSettings'].get('Ports'),
@@ -444,8 +511,11 @@ class Container:
                               'image': self.image},
                              sort_keys=True) + '\n')
         self.attempted = self.ambiguous = True
-        result = podman('create', '--name', self.name, '--cidfile', str(self.cidfile),
-                        '--label', LABEL + '=' + self.token, *args, timeout=180)
+        try:
+            result = podman('create', '--name', self.name, '--cidfile', str(self.cidfile),
+                            '--label', LABEL + '=' + self.token, *args, timeout=180)
+        except Blocked:
+            raise CreateFailed('podman_create_failed_or_timed_out') from None
         with regular(self.cidfile, 65) as source:
             self.cid = identifier(source.read().decode().strip())
         require(result.stdout.decode().strip() == self.cid, 'create_receipt_mismatch')
@@ -492,11 +562,14 @@ class Container:
         try:
             self.cleanup()
         except (Blocked, OSError, ValueError, KeyError, TypeError, RecursionError):
+            if isinstance(exc, CreateFailed):
+                raise Unverified('podman_create_failed_or_timed_out__'
+                                 'container_cleanup_UNVERIFIED_preserve_project') from None
             raise Unverified('container_cleanup_UNVERIFIED_preserve_project') from None
 
 
 def runtime_args(image, directory, stage):
-    return [*LIMITS, '--pull=never', '--network=none', '--read-only',
+    return [*LIMITS, *userns_args(), '--pull=never', '--network=none', '--read-only',
             '--read-only-tmpfs=false', '--cap-drop=all', '--security-opt=no-new-privileges',
             '--device=/dev/kvm:/dev/kvm:rw', '--group-add=keep-groups',
             '--timeout=360', '--stop-timeout=5', '--user=0:0',
@@ -528,11 +601,16 @@ def prepare(directory, token):
         with regular(SOURCE / name, 65536) as source:
             write_new(input_dir / name, source.read().decode())
     with Container(directory, token, FEDORA) as container:
-        cid = container.create([*LIMITS, '--pull=always', '--network=bridge', '--timeout=900',
+        cid = container.create([*LIMITS, *userns_args(), '--user=0:0',
+                                '--pull=always', '--network=bridge', '--timeout=900',
                                 '--mount', f'type=bind,src={input_dir},dst=/input,ro=true',
                                 '--entrypoint=/bin/bash', FEDORA, '/input/prepare.sh'])
         validate_container(inspect(cid), token, False, [(str(input_dir), '/input', False)])
         container.start()
+        running = inspect(cid)
+        require(running['State'].get('Running') is True, 'preparation_not_running')
+        validate_container(running, token, False, [(str(input_dir), '/input', False)])
+        write_new(input_dir / 'permit', 'namespace_verified\n')
         wait_exit(cid, 900)
         require(source_hash() == fingerprint, 'source_changed_during_preparation')
         result = podman('commit', '--pause=false', cid, timeout=120)
@@ -568,7 +646,9 @@ def runtime(directory, token, stage, *, boot_authorized=False):
                   (str(directory / 'work'), '/work', True)]
         validate_container(inspect(cid), token, True, mounts)
         container.start()
-        validate_container(inspect(cid), token, True, mounts)
+        running = inspect(cid)
+        require(running['State'].get('Running') is True, 'runtime_not_running')
+        validate_container(running, token, True, mounts)
         podman('exec', cid, 'python3', '-I', '/opt/omanest-vm/guest.py', 'probe')
         if stage == 'boot':
             require(probe_binding(receipt) == binding, 'probe_inputs_changed_during_run')

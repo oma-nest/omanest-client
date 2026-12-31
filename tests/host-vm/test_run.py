@@ -1,4 +1,4 @@
-"""All processes/network/KVM mocked; only private temporary fixture files are real."""
+"""VM/network/KVM operations mocked; Bash map checks use private fixture files."""
 import base64
 from contextlib import contextmanager, ExitStack
 import hashlib
@@ -23,6 +23,7 @@ def load(name, filename):
 runner = load('vm_runner', 'run.py')
 guest = load('vm_guest', 'guest.py')
 CID, IMAGE, TOKEN = 'a' * 64, 'b' * 64, 'c' * 32
+expected_id_maps = runner.expected_id_maps
 
 
 def completed(code=0, output=b''):
@@ -44,11 +45,12 @@ def inspection(runtime=True, status='created'):
                            'PortBindings': {}, 'Memory': runner.MEMORY, 'MemorySwap': runner.MEMORY,
                            'PidsLimit': 128, 'CpuPeriod': 100000, 'CpuQuota': 200000,
                            'PidMode': 'private', 'IpcMode': 'private', 'CgroupnsMode': 'private',
+                           'UsernsMode': '',
                            'ReadonlyRootfs': True, 'SecurityOpt': ['no-new-privileges'],
                            'Devices': [{'PathOnHost': '/dev/kvm', 'PathInContainer': '/dev/kvm',
                                         'CgroupPermissions': 'rw'}] if runtime else []},
             'NetworkSettings': {'Ports': {}}, 'Mounts': [],
-            'State': {'Status': status, 'Running': status == 'running',
+            'State': {'Status': status, 'Running': status == 'running', 'Pid': 4242,
                       'ExitCode': 0, 'OOMKilled': False}}
 
 
@@ -80,6 +82,10 @@ def stream(module, data):
 
 class NoExecution(unittest.TestCase):
     def setUp(self):
+        maps = patch.object(runner, 'expected_id_maps', return_value=[
+            [[0, 1000, 1], [1, 100000, 65536]], [[0, 1000, 1], [1, 100000, 65536]]])
+        maps.start()
+        self.addCleanup(maps.stop)
         identity = patch.object(runner, 'host_identity', return_value={
             'machine': 'fictional-machine', 'boot': 'fictional-boot', 'uid': 1000})
         identity.start()
@@ -272,6 +278,9 @@ class CommandsAndIsolation(NoExecution):
                             for i, arg in enumerate(args) if arg == '--mount'))
         self.assertIn('ro=true', args[args.index('--mount') + 1])
         self.assertEqual(args[-1], 'wait-boot')
+        self.assertFalse(any(arg.startswith('--userns') for arg in args))
+        self.assertIn('--env=OMANEST_HOST_UID=1000', args)
+        self.assertIn('--env=OMANEST_HOST_GID=1000', args)
 
     def test_qemu_fixed_kvm_uefi_overlay_and_container_loopback(self):
         args = guest.qemu_command()
@@ -438,12 +447,14 @@ class CommandsAndIsolation(NoExecution):
         device = Mock(st_mode=0o20660, st_rdev=os.makedev(10, 232))
         with patch.object(guest.Path, 'read_text', autospec=True,
                           side_effect=lambda path: values[str(path)]), \
+                patch.object(guest, 'userns_guard') as userns, \
                 patch.object(guest.socket, 'if_nameindex', return_value=[(1, 'lo')]), \
                 patch.object(guest.os, 'stat', return_value=device), \
                 patch.object(guest.os, 'open', return_value=41), \
                 patch.object(guest.os, 'close') as close, \
                 patch.object(guest.fcntl, 'ioctl', side_effect=[12, 42]) as ioctl:
             guest.guard()
+            userns.assert_called_once()
             self.assertEqual([call.args for call in ioctl.call_args_list],
                              [(41, 0xAE00, 0), (41, 0xAE01, 0)])
             self.assertEqual([call.args for call in close.call_args_list], [(42,), (41,)])
@@ -478,6 +489,173 @@ class CommandsAndIsolation(NoExecution):
         self.assertIn('--remote=false', runner.PODMAN)
 
 
+class UserNamespaces(NoExecution):
+    @contextmanager
+    def kernel(self, info):
+        values = {f'/proc/4242/{name}': f'0 {value} 1\n1 100000 65536\n'
+                  for name, value in (('uid_map', 1000), ('gid_map', 1000))}
+        private = Mock(st_dev=4, st_ino=10)
+        host = Mock(st_dev=4, st_ino=11)
+        with patch.object(runner.Path, 'read_text', autospec=True,
+                          side_effect=lambda path: values[str(path)]), \
+                patch.object(runner.Path, 'stat', autospec=True,
+                             side_effect=lambda path: host if str(path) == '/proc/self/ns/user'
+                             else private) as namespace, \
+                patch.object(runner, 'inspect', return_value=info) as inspect:
+            yield values, namespace, inspect, private
+
+    def test_default_maps_with_default_inspection_and_explicit_maps(self):
+        for runtime in (False, True):
+            for mode in ('', 'private'):
+                info = inspection(runtime, status='running')
+                info['HostConfig']['UsernsMode'] = mode
+                if mode == 'private':
+                    info['HostConfig']['IDMappings'] = {
+                        key: [f'0:{value}:1', '1:100000:65536']
+                        for key, value in (('UidMap', 1000), ('GidMap', 1000))}
+                with self.subTest(runtime=runtime, mode=mode), self.kernel(info):
+                    runner.validate_container(info, TOKEN, runtime, [])
+
+    def test_host_shared_unknown_and_mismatched_inspection_denied(self):
+        for mode in ('host', 'container:' + CID, 'ns:/proc/1/ns/user', None, 'unknown'):
+            info = inspection()
+            info['HostConfig']['UsernsMode'] = mode
+            with self.subTest(mode=mode), self.assertRaises(runner.Blocked):
+                runner.validate_userns(info)
+        for mapping in (None, {}, [], {'UidMap': [], 'GidMap': []},
+                        {'UidMap': ['0:0:4294967295'], 'GidMap': ['0:0:4294967295']},
+                        {'UidMap': ['0:0:65537'], 'GidMap': ['0:0:65537']}):
+            info = inspection()
+            info['HostConfig']['IDMappings'] = mapping
+            with self.subTest(mapping=mapping), self.assertRaises(runner.Blocked):
+                runner.validate_userns(info)
+        for key in ('UidMap', 'GidMap'):
+            for bad in (['0:1001:1', '1:100000:65536'], ['0:1000:1', '1:200000:65536'],
+                        ['0:1000:1'], ['0:1000:1', '1:100000:65535']):
+                info = inspection()
+                info['HostConfig']['IDMappings'] = {
+                    'UidMap': ['0:1000:1', '1:100000:65536'],
+                    'GidMap': ['0:1000:1', '1:100000:65536']}
+                info['HostConfig']['IDMappings'][key] = bad
+                with self.subTest(key=key, bad=bad), self.assertRaises(runner.Blocked):
+                    runner.validate_userns(info)
+        info = inspection()
+        info['HostConfig']['UsernsMode'] = 'private'
+        with self.assertRaisesRegex(runner.Blocked, 'unknown'):
+            runner.validate_userns(info)
+
+    def test_kernel_maps_must_match_even_when_inspection_claims_default(self):
+        info = inspection(status='running')
+        for name in ('uid_map', 'gid_map'):
+            for bad in ('', '0 0 4294967295\n', '0 0 65537\n', 'unknown',
+                        '0 1001 1\n1 100000 65536\n', '0 1000 1\n1 200000 65536\n'):
+                with self.subTest(name=name, bad=bad), self.kernel(info) as (values, _, _, _):
+                    values[f'/proc/4242/{name}'] = bad
+                    with self.assertRaisesRegex(runner.Blocked, 'kernel_id_mapping'):
+                        runner.validate_userns(info)
+        with self.kernel(info) as (_, namespace, _, private):
+            namespace.side_effect = None
+            namespace.return_value = private
+            with self.assertRaisesRegex(runner.Blocked, 'host_user_namespace'):
+                runner.validate_userns(info)
+        for pid in (None, 0, True, '4242'):
+            info['State']['Pid'] = pid
+            with self.assertRaisesRegex(runner.Blocked, 'pid_unknown'):
+                runner.validate_userns(info)
+
+    def test_process_change_or_unreadable_mapping_denies(self):
+        info = inspection(status='running')
+        with self.kernel(info) as (_, _, inspect, _):
+            changed = inspection(status='running')
+            changed['State']['Pid'] += 1
+            inspect.return_value = changed
+            with self.assertRaisesRegex(runner.Blocked, 'namespace_changed'):
+                runner.validate_userns(info)
+        with self.kernel(info), patch.object(runner.Path, 'read_text', side_effect=OSError):
+            with self.assertRaises(OSError):
+                runner.validate_userns(info)
+
+    def test_expected_maps_use_separate_local_uid_gid_and_reject_root(self):
+        with patch.object(runner.os, 'getuid', return_value=1000) as uid, \
+                patch.object(runner.os, 'getgid', return_value=1002) as gid:
+            self.assertEqual(expected_id_maps(), [[[0, 1000, 1], [1, 100000, 65536]],
+                                                  [[0, 1002, 1], [1, 100000, 65536]]])
+            for invalid in (0, -1, 100000):
+                for changed in (uid, gid):
+                    changed.return_value = invalid
+                    with self.assertRaises(runner.Blocked):
+                        expected_id_maps()
+                    changed.return_value = 1000
+
+    def test_inside_runtime_maps_and_missing_expectations_deny_before_kvm(self):
+        good = '   0   1000   1\n   1 100000 65536\n'
+        values = {'/proc/self/uid_map': good, '/proc/self/gid_map': good}
+        with patch.dict(guest.os.environ, {'OMANEST_HOST_UID': '1000', 'OMANEST_HOST_GID': '1000'}), \
+                patch.object(guest.Path, 'read_text', autospec=True,
+                             side_effect=lambda path: values[str(path)]):
+            guest.userns_guard()
+            for name in values:
+                for bad in ('', '0 0 4294967295\n', '0 0 65537\n',
+                            '0 1001 1\n1 100000 65536\n',
+                            '0 1000 1\n1 100000 65535\n', good + '2 3 4\n'):
+                    values[name] = bad
+                    with self.subTest(name=name, bad=bad), self.assertRaises(guest.Blocked):
+                        guest.guard()  # First check, before cgroups, files or KVM.
+                values[name] = good
+            for bad in ('', '0', '100000', 'unknown', '01000'):
+                with patch.dict(guest.os.environ, {'OMANEST_HOST_UID': bad}), \
+                        self.assertRaises(guest.Blocked):
+                    guest.userns_guard()
+
+    def test_failed_running_validation_never_releases_preparation_or_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            container = MagicMock()
+            container.__enter__.return_value = container
+            container.__exit__.return_value = False
+            container.create.return_value = CID
+            with patch.object(runner, 'Container', return_value=container), \
+                    patch.object(runner, 'inspect', return_value=inspection(False, status='running')), \
+                    patch.object(runner, 'validate_container', side_effect=[None, runner.Blocked('maps')]), \
+                    patch.object(runner, 'podman') as podman, \
+                    patch.object(runner, 'wait_exit') as wait, self.assertRaises(runner.Blocked):
+                runner.prepare(directory, TOKEN)
+            self.assertFalse((directory / 'input/permit').exists())
+            podman.assert_not_called()
+            wait.assert_not_called()
+        with runtime_fixture() as (_, directory, _, _, podman), \
+                patch.object(runner, 'validate_container', side_effect=[None, runner.Blocked('maps')]), \
+                self.assertRaises(runner.Blocked):
+            runner.runtime(directory, TOKEN, 'probe')
+        podman.assert_not_called()
+
+
+class PreparationMapChecks(unittest.TestCase):
+    def test_bash_map_guard_with_synthetic_maps_only(self):
+        # Execute only this builtin-only function, never the preparation script.
+        script = Path(__file__).with_name('prepare.sh').read_text()
+        function = script[script.index('check_map() {'):script.index('\ncheck_map "')]
+        self.assertLess(script.index('check_map "'), script.index('dnf -y'))
+        self.assertLess(script.index('until test -f /input/permit'), script.index('dnf -y'))
+        self.assertIn('deadline=$((SECONDS + 30))', script)
+        good = '   0 1000 1\n   1 100000 65536\n'
+        cases = [(good, '1000', True), (good, '1001', False), (good, '', False),
+                 ('0 0 4294967295\n', '1000', False), ('0 0 65537\n', '1000', False),
+                 ('', '1000', False), ('unknown\n', '1000', False),
+                 ('0 1000 1\n1 200000 65536\n', '1000', False),
+                 (good + '2 3 4\n', '1000', False), (good + 'unknown', '1000', False)]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'fictional-map'
+            for value, expected, passed in cases:
+                path.write_text(value)
+                result = subprocess.run(['/bin/bash', '-c', 'set -euo pipefail\n' + function
+                                         + '\ncheck_map "$1" "$2"', 'map-test', expected, str(path)],
+                                        capture_output=True, timeout=5)
+                with self.subTest(value=value, expected=expected):
+                    self.assertEqual(result.returncode == 0, passed)
+                    self.assertEqual(result.stdout, b'')
+
+
 @contextmanager
 def runtime_fixture():
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
@@ -495,7 +673,7 @@ def runtime_fixture():
         stack.enter_context(patch.object(runner, 'stage_base', return_value=b'{}'))
         stack.enter_context(patch.object(runner.shutil, 'disk_usage', return_value=Mock(free=100 * 1024**3)))
         stack.enter_context(patch.object(runner, 'Container', return_value=container))
-        stack.enter_context(patch.object(runner, 'inspect', return_value=inspection()))
+        stack.enter_context(patch.object(runner, 'inspect', return_value=inspection(status='running')))
         stack.enter_context(patch.object(runner, 'validate_container'))
         stack.enter_context(patch.object(runner, 'wait_exit'))
         podman = stack.enter_context(patch.object(runner, 'podman', return_value=completed()))
@@ -720,12 +898,33 @@ class LateCreateIdentity(NoExecution):
                 self.assertEqual(args, ('container', 'exists', 'omanest-240-' + TOKEN))
                 return completed(1)
             with patch.object(runner, 'podman', side_effect=podman), \
-                    patch.object(runner.time, 'sleep'), self.assertRaises(runner.Unverified):
+                    patch.object(runner.time, 'sleep'), self.assertRaises(runner.Unverified) as caught:
                 with runner.Container(Path(temp), TOKEN, 'sha256:' + IMAGE) as container:
                     container.create(['sha256:' + IMAGE])
+            self.assertEqual(str(caught.exception), 'podman_create_failed_or_timed_out__'
+                             'container_cleanup_UNVERIFIED_preserve_project')
             self.assertEqual(len(calls), 6)
             self.assertTrue((Path(temp) / 'container-intent.json').exists())
             self.assertFalse((Path(temp) / 'resolved-container.json').exists())
+
+    def test_failed_create_is_fixed_redacted_and_never_retried(self):
+        for failure in ('command_failed', 'command_failed_or_timed_out',
+                        'command_output_too_large', 'private-canary'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                def podman(*args, **_kwargs):
+                    if args[0] == 'create':
+                        raise runner.Blocked(failure)
+                    self.assertEqual(args, ('container', 'exists', 'omanest-240-' + TOKEN))
+                    return completed(1)
+                with patch.object(runner, 'podman', side_effect=podman) as calls, \
+                        patch.object(runner.time, 'sleep'), self.assertRaises(runner.Unverified) as caught:
+                    with runner.Container(Path(temp), TOKEN, 'sha256:' + IMAGE) as container:
+                        container.create(['sha256:' + IMAGE])
+                self.assertEqual(str(caught.exception), 'podman_create_failed_or_timed_out__'
+                                 'container_cleanup_UNVERIFIED_preserve_project')
+                self.assertEqual([call.args[0] for call in calls.call_args_list],
+                                 ['create'] + ['container'] * 5)
+                self.assertFalse((Path(temp) / 'container.cid').exists())
 
     def test_foreign_malformed_multiple_and_conflicting_identities_never_remove(self):
         foreign_label = inspection()
@@ -1067,12 +1266,21 @@ class CleanupAndStages(NoExecution):
                 calls.append(args)
                 return completed(output=('sha256:' + IMAGE + '\n').encode())
 
+            def validated(*_args):
+                self.assertFalse((directory / 'input/permit').exists())
+
+            def waited(*_args):
+                self.assertEqual(validate.call_count, 2)
+                self.assertEqual((directory / 'input/permit').read_text(), 'namespace_verified\n')
+
             with patch.object(runner, 'ROOT', root), \
                     patch.object(runner, 'Container', return_value=container), \
                     patch.object(runner, 'source_hash', return_value='source'), \
-                    patch.object(runner, 'inspect', return_value=inspection(False)), \
-                    patch.object(runner, 'validate_container') as validate, \
-                    patch.object(runner, 'wait_exit'), patch.object(runner, 'podman', side_effect=podman):
+                    patch.object(runner, 'inspect', side_effect=[inspection(False),
+                                 inspection(False, status='running')]), \
+                    patch.object(runner, 'validate_container', side_effect=validated) as validate, \
+                    patch.object(runner, 'wait_exit', side_effect=waited), \
+                    patch.object(runner, 'podman', side_effect=podman):
                 self.assertEqual(runner.prepare(directory, TOKEN), 'packages_prepared_not_vm_verified')
             args = container.create.call_args.args[0]
             for expected in (runner.FEDORA, '--network=bridge', '--memory=5g',
@@ -1080,11 +1288,14 @@ class CleanupAndStages(NoExecution):
                 self.assertIn(expected, args)
             self.assertFalse(any(arg.startswith('--device') for arg in args))
             self.assertNotIn('--privileged', args)
+            self.assertFalse(any(arg.startswith('--userns') for arg in args))
+            self.assertIn('--env=OMANEST_HOST_UID=1000', args)
+            self.assertIn('--env=OMANEST_HOST_GID=1000', args)
             self.assertEqual(args.count('--mount'), 1)
             self.assertIn(('commit', '--pause=false', CID), calls)
             self.assertEqual(json.loads((root / 'image.json').read_text())['image_id'], IMAGE)
             self.assertEqual({path.name for path in (directory / 'input').iterdir()},
-                             {'guest.py', 'prepare.sh'})
+                             {'guest.py', 'prepare.sh', 'permit'})
             self.assertEqual(validate.call_args.args[1:3], (TOKEN, False))
             container.__exit__.assert_called_once()
 

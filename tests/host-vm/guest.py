@@ -89,7 +89,18 @@ def validate_limits(values):
     require(values == expected, 'cgroup_limits_mismatch')
 
 
+def userns_guard():
+    for name, variable in (('uid_map', 'OMANEST_HOST_UID'), ('gid_map', 'OMANEST_HOST_GID')):
+        value = os.environ.get(variable, '')
+        require(re.fullmatch(r'[1-9][0-9]{0,4}', value) is not None,
+                'expected_host_id_missing_or_invalid')
+        rows = [line.split() for line in (Path('/proc/self') / name).read_text().splitlines()]
+        require(rows == [['0', value, '1'], ['1', '100000', '65536']],
+                'private_id_mapping_required')
+
+
 def guard():
+    userns_guard()
     require(Path('/proc/self/cgroup').read_text().strip() == '0::/',
             'private_cgroup_namespace_required')
     validate_limits({key: (Path('/sys/fs/cgroup') / key).read_text().strip()

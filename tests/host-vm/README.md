@@ -139,6 +139,32 @@ must expose exact cgroup v2 values `memory.max=5368709120`, `memory.swap.max=0`,
 stop execution; no silent warning or best-effort limit is accepted. QEMU has
 exactly **2 vCPUs and initially 3072 MiB guest RAM**, `-accel kvm` only.
 
+Both stages omit `--userns=private` and use the rootless default, with independent
+checks before package installation or VM disk/boot mutation. The supported map
+contract is exactly `0 HOST_ID 1` followed by `1 100000 65536`, for **both** UID
+and GID; each host ID comes from the launcher's local account and must be
+1–99999. Other subordinate allocations require a reviewed change. Preparation
+checks `/proc/self/{uid,gid}_map` using Bash before installing Python; runtime
+checks the same kernel files in Python before its existing cgroup/KVM guards.
+Expected host IDs are explicit container environment values, not inherited
+operator overrides. Host root, identity/shared maps and incomplete/unknown maps
+are rejected.
+
+Podman inspection must report default (`""`) or `private` `UsernsMode`, with
+exact matching `HostConfig.IDMappings` if present. The default mode may omit
+that field because [Podman 6.2.1 creates its outer rootless namespace outside
+libpod](https://github.com/containers/podman/blob/v6.2.1/libpod/define/container_inspect.go).
+An omission is not mapping evidence. After start, the launcher uses the exact
+inspected running PID to check `/proc/PID/{uid,gid}_map` against the same contract
+and verifies its user namespace differs from the launcher's. It then rechecks
+inspection and namespace identity. Unreadable maps, an unknown PID, host/shared
+namespace modes, identity maps or any mismatch block progress. Preparation waits
+up to 30 seconds for a host-written permit in its existing read-only `/input`
+mount before `dnf`; runtime retains its probe and explicit boot permit gates.
+No extra host mounts or privilege are added. These checks establish separation
+from the host user namespace, not a unique namespace per rootless container;
+other containers owned by the same trusted user may share Podman's outer namespace.
+
 The runtime root filesystem is read-only, all capabilities dropped, and
 no-new-privileges set. The only host bind mounts are the project base read-only
 and a newly created project run's `work` directory read-write. The latter contains
@@ -210,6 +236,13 @@ and preserve the run directory. An absent name during reconciliation is not proo
 that an in-flight create cannot finish later. No cleanup success or watchdog is
 claimed in that case; the operator must review the durable intended identity.
 
+A create-command failure now reports the fixed label
+`podman_create_failed_or_timed_out`. If reconciliation/cleanup remains uncertain,
+the label also retains `container_cleanup_UNVERIFIED_preserve_project`. No stderr
+is disclosed, no absence is inferred from a command failure, and neither create
+nor ambiguous cleanup is retried. The existing bounded read-only reconciliation
+and exact-ID cleanup rules remain unchanged.
+
 On success, only the two known overlay/firmware files are unlinked after container
 absence is verified. On failure they remain for review; they are disposable,
 never a production disk. Receipts, the HTTPS manifest snapshot, verified base
@@ -235,7 +268,9 @@ cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 git diff --check
 ```
 
-The tests prohibit unmocked subprocess, HTTPS and KVM operations. Temporary
+The VM tests prohibit unmocked subprocess, HTTPS and KVM operations. One separate
+test executes only the extracted builtin-only Bash map-check function against
+temporary fictional map files; it never executes the preparation script. Temporary
 fictional files exercise hash rejection and file safety; command assertions and
 mocked errors cover limits, network/SSH/QEMU shapes, fail-closed checks, streaming
 overflow/noisy guest output, stale/missing receipts, boot gates, late creation,
@@ -291,3 +326,44 @@ stage, outcome, blockers and cleanup result in sanitized evidence. Keep private
 operator paths, host/account identifiers and credentials out of public records.
 A `verify`, `prepare` or `probe` result does not establish `boot` success; even a
 successful `boot` result does not establish lifecycle or shared-computer support.
+
+## Reported target failure and compatibility correction (2026-12-30)
+
+Operator-provided evidence, not a target run performed by this correction:
+the first approved laptop `prepare` returned
+`container_cleanup_UNVERIFIED_preserve_project` before a cidfile existed.
+Independent read-only manual reconciliation found the exact intended container
+absent, no corresponding events and no running create. A separate bounded
+diagnostic `podman create` with the same flags returned exactly:
+
+```text
+Error: must provide at least one UID or GID mapping to configure a user namespace
+```
+
+The reported target uses rootless Podman 6.2.1 and crun; its default maps
+container UID 0 to the invoking account's UID 1000 and the subordinate range
+100000–165535. Explicit `--userns=private` without mappings caused this failure.
+The correction above also requires the corresponding GID map; it does not
+assume that the reported UID evidence proves GID mapping, successful preparation,
+KVM or VM execution. The manual reconciliation is separate operator evidence,
+not a retroactive launcher cleanup success or permission to retry. Retain the
+durable intent and report; future manual reconciliation must check that exact
+intended identity and outstanding create activity before considering any action.
+No automatic force cleanup, retry or broad search/removal is introduced.
+
+This correction was made locally on the existing PR #8 branch. No laptop,
+SSH, Podman or VM action, commit, push or PR update was performed. Changed
+guest/preparation sources invalidate old prepared-image receipts, and launcher
+changes invalidate old probe receipts through the existing source gates.
+
+Local correction validation: the three `unittest discover` commands above passed
+74 host-vm, 25 account-preview and 22 service-boundary tests (121 total).
+Coverage includes default and explicit inspection maps, host/shared/unknown maps,
+UID/GID mismatches, unreadable/replaced process evidence, both mutation gates and
+fixed create-failure reporting without retries. `bash -n`, Python compilation,
+`cargo fmt --all --check`, `cargo test --workspace --locked --offline`
+(120 tests plus two compile-fail doctests),
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, and
+`git diff --check` passed. Diff review confirmed changes only to `run.py`,
+`guest.py`, `prepare.sh`, `test_run.py` and this README. These checks do not prove
+the target's GID map, procfs permissions, runtime inspection schema or VM support.
