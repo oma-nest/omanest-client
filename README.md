@@ -43,6 +43,14 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #246 — offline distribution feasibility
+
+The [local feasibility assessment](docs/offline-distribution-feasibility.md)
+audits dependencies and CI, proposes an isolated Arch x86_64 build boundary, and
+records 47 passing synthetic plan tests. Signature authority, parent approval,
+protected state and trusted time remain caller assumptions. Arch builds,
+packaging, installation, rollback, recovery and uninstall remain **UNRUN**.
+
 ### Fizzy #244 — synthetic child desktop preview
 
 The [local-file Guided/Standard preview](tests/child-ui/README.md) displays
