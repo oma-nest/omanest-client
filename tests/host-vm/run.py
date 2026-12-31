@@ -23,7 +23,9 @@ MANIFEST = 'https://nightly.omarchy.org/stable/latest.json'
 URL = 'https://nightly.omarchy.org/stable/4.6.3/558/omarchy-4.6.3.qcow2'
 SHA256 = 'e45a7154a9cae82711e859bb082b90544449a67105c871493a2e7e67016140b8'
 SIZE = 4902223872
-FEDORA = 'registry.fedoraproject.org/fedora@sha256:1ace973b468d2a1c986dfe3d29ae1525937af78b13877e45028a5aa955044bcf'
+FEDORA_MANIFEST_DIGEST = 'sha256:1ace973b468d2a1c986dfe3d29ae1525937af78b13877e45028a5aa955044bcf'
+FEDORA_INDEX_DIGEST = 'sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51'
+FEDORA = 'registry.fedoraproject.org/fedora@' + FEDORA_MANIFEST_DIGEST
 PODMAN = ['/usr/bin/podman', '--remote=false', '--runtime=crun', '--cgroup-manager=systemd']
 LABEL = 'org.omanest.proof240'
 MEMORY = 5368709120
@@ -448,7 +450,26 @@ class Container:
         image_id = identifier(image.removeprefix('sha256:'))
         if self.image == FEDORA:
             require(info.get('ImageName') == FEDORA
-                    and info.get('ImageDigest') == FEDORA.split('@')[1],
+                    and info.get('ImageDigest') == FEDORA_INDEX_DIGEST,
+                    'container_image_mismatch_preserve_project')
+            # The observed container reports the pinned multiarch index; FEDORA
+            # pins its linux/amd64 single manifest. Require both exact pins and
+            # inspect only the intended reference, never a container-supplied ref.
+            items = json.loads(podman('image', 'inspect', FEDORA).stdout,
+                               object_pairs_hook=unique_object)
+            require(type(items) is list and len(items) == 1 and type(items[0]) is dict,
+                    'invalid_pinned_image_inspection_preserve_project')
+            pinned = items[0]
+            repo = FEDORA.split('@')[0]
+            digests = pinned.get('RepoDigests')
+            require(type(digests) is list and all(type(value) is str for value in digests)
+                    and FEDORA in digests and repo + '@' + FEDORA_INDEX_DIGEST in digests
+                    and pinned.get('Digest') == FEDORA_MANIFEST_DIGEST
+                    and pinned.get('Architecture') == 'amd64',
+                    'pinned_image_binding_mismatch_preserve_project')
+            pinned_id = pinned.get('Id')
+            require(type(pinned_id) is str
+                    and identifier(pinned_id.removeprefix('sha256:')) == image_id,
                     'container_image_mismatch_preserve_project')
         else:
             require('sha256:' + image_id == self.image, 'container_image_mismatch_preserve_project')

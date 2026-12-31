@@ -23,7 +23,8 @@ only; **never put production data, real child information or credentials here**.
 | Official stable VM | `https://nightly.omarchy.org/stable/4.6.3/558/omarchy-4.6.3.qcow2` |
 | SHA-256 | `e45a7154a9cae82711e859bb082b90544449a67105c871493a2e7e67016140b8` |
 | File size | 4,902,223,872 bytes |
-| Fedora preparation base | `registry.fedoraproject.org/fedora@sha256:1ace973b468d2a1c986dfe3d29ae1525937af78b13877e45028a5aa955044bcf` |
+| Fedora preparation base (OCI linux/amd64 single manifest) | `registry.fedoraproject.org/fedora@sha256:1ace973b468d2a1c986dfe3d29ae1525937af78b13877e45028a5aa955044bcf` |
+| Fedora containing OCI multiarch index | `sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51` |
 | Guest / public desktop and sudo password | **`omarchy` / `omarchy`** |
 | Predownloaded host cache | `~/.cache/omanest-240-vm/omarchy-4.6.3.qcow2` |
 
@@ -209,9 +210,19 @@ that exact intended name, with at most five attempts and bounded command waits.
 It requires one matching name/label, the intended image and an exact full ID,
 checks agreement with any cidfile, and durably records `resolved-container.json`
 with both container and image IDs before cleanup. Runtime image identity must
-match the exact prepared image ID. Preparation requires the pinned Fedora
-`ImageName` and `ImageDigest`; its resolved local image ID is then pinned too.
-Unsupported or missing inspection fields fail closed.
+match the exact prepared image ID. Preparation requires the exact pinned Fedora
+`ImageName` and exactly the pinned multiarch index `540a478f…` in `ImageDigest`.
+On every identity check, including cleanup, `podman image inspect` reads only the
+immutable pinned `FEDORA` single-manifest reference. Its single result must report
+the pinned amd64 single manifest `1ace973b…` in `Digest`, `Architecture: amd64`,
+and an `Id` matching the container's `Image` config ID. `RepoDigests` must contain
+both exact Fedora repository references, one for each pinned digest. Extra entries
+cannot authorize another container digest. Reversed or coincident manifest/index
+digests deny. The resolved config ID remains pinned across checks. Unsupported,
+missing, malformed or changed evidence fails closed; no mutable tag or
+container-supplied reference is used for image lookup. This relies on the trusted
+local Podman image store. The launcher does not fetch or hash registry manifests,
+traverse index descriptors, or independently validate the config blob.
 
 Cleanup rechecks identity and state by full ID. **No force removal is used.**
 A running container discovered after ambiguous creation or without a successful
@@ -367,3 +378,53 @@ fixed create-failure reporting without retries. `bash -n`, Python compilation,
 `git diff --check` passed. Diff review confirmed changes only to `run.py`,
 `guest.py`, `prepare.sh`, `test_run.py` and this README. These checks do not prove
 the target's GID map, procfs permissions, runtime inspection schema or VM support.
+
+## Second reported target mismatch: single manifest versus index (2026-12-30)
+
+Parent-provided live evidence, not execution by this correction: the next
+approved laptop `prepare` created the exact intended container, then failed
+closed with cleanup `UNVERIFIED`. Read-only inspection found pinned Fedora
+`sha256:1ace973b…` in the local image's `RepoDigests` and `Digest`, while the
+container's `ImageDigest` was `sha256:540a478f…`. Its `ImageName` was the pinned
+reference and its `Image` config ID matched the local pinned image.
+
+The parent independently fetched the exact HTTPS registry blobs and reported
+matching SHA-256 hashes: `1ace973b…` is a **571-byte OCI amd64 single manifest**;
+`540a478f…` is a **1413-byte OCI multiarch index** whose `linux/amd64` descriptor
+points exactly to the pinned `1ace973b…` manifest. These are the full digest pins
+in the input table above. The previous description reversed this relationship.
+This correction relies on that supplied independent observation; no registry
+request or blob hashing was performed in this local correction.
+
+The parent independently verified the exact name, label and `created` state,
+local pinned repository digest and image ID, then removed only the exact full
+container ID **without force** and confirmed absence. That is separate manual
+cleanup evidence; the launcher result remains `UNVERIFIED`. It does not prove
+successful package preparation, KVM, boot, lifecycle or shared-computer support.
+
+Independent review rejected the initial uncommitted digest fix because appending
+an arbitrary container digest to `RepoDigests` was enough to pass. This correction
+pins both digests explicitly and implements the exact binding above. It changes
+only `run.py`, `test_run.py` and this README. It does not introduce retry,
+alternate image selection or force removal. No laptop, SSH, Podman, external network,
+KVM or VM operation, commit, push or PR update was performed for this correction.
+The corrected inspection contract still needs a separately approved target run;
+mocked results do not establish that all required fields pass there. Existing
+probe receipts are invalidated by the launcher source change.
+
+Local regression evidence: before the exact-pin fix, the mocked tests reproduced
+three failures: accepting an arbitrary extra repository digest, allowing cleanup
+with that changed digest, and accepting coincident manifest/index digests.
+After the fix, all 82 host-vm tests passed. Coverage includes reversed digest
+relationships, missing exact digests, forged references/config IDs, malformed
+image inspection, wrong architecture, changed cleanup evidence, reconciliation
+and non-force removal with exact-ID absence confirmation.
+
+Final local validation: the three `unittest discover` commands above passed
+82 host-vm, 25 account-preview and 22 service-boundary tests (129 total).
+Python compilation, `bash -n tests/host-vm/prepare.sh`, `cargo fmt --all --check`,
+`cargo test --workspace --locked --offline` (120 tests plus two compile-fail
+doctests), `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+and `git diff --check` passed. Existing Rust HTTP tests use local loopback
+fixtures; no external network or target execution was performed. Diff review
+confirmed only the three already modified files listed above remain changed.

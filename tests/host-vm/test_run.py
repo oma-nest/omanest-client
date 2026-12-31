@@ -23,6 +23,7 @@ def load(name, filename):
 runner = load('vm_runner', 'run.py')
 guest = load('vm_guest', 'guest.py')
 CID, IMAGE, TOKEN = 'a' * 64, 'b' * 64, 'c' * 32
+INDEX_DIGEST = 'sha256:540a478fc25d266a6c63f13050b6dfd6232e9937c8af9025e7eb3c4e6e7d8a51'
 expected_id_maps = runner.expected_id_maps
 
 
@@ -39,7 +40,7 @@ def manifest():
 def inspection(runtime=True, status='created'):
     return {'Id': CID, 'Image': 'sha256:' + IMAGE,
             'ImageName': 'sha256:' + IMAGE if runtime else runner.FEDORA,
-            'ImageDigest': runner.FEDORA.split('@')[1], 'Name': 'omanest-240-' + TOKEN,
+            'ImageDigest': INDEX_DIGEST, 'Name': 'omanest-240-' + TOKEN,
             'Config': {'Labels': {runner.LABEL: TOKEN}},
             'HostConfig': {'Privileged': False, 'NetworkMode': 'none' if runtime else 'bridge',
                            'PortBindings': {}, 'Memory': runner.MEMORY, 'MemorySwap': runner.MEMORY,
@@ -52,6 +53,12 @@ def inspection(runtime=True, status='created'):
             'NetworkSettings': {'Ports': {}}, 'Mounts': [],
             'State': {'Status': status, 'Running': status == 'running', 'Pid': 4242,
                       'ExitCode': 0, 'OOMKilled': False}}
+
+
+def image_inspection():
+    return {'Id': 'sha256:' + IMAGE, 'Digest': runner.FEDORA.split('@')[1],
+            'RepoDigests': [runner.FEDORA, runner.FEDORA.split('@')[0] + '@' + INDEX_DIGEST],
+            'Architecture': 'amd64'}
 
 
 @contextmanager
@@ -993,6 +1000,7 @@ def lifecycle_fixture():
         directory = Path(temp)
         container = runner.Container(directory, TOKEN, 'sha256:' + IMAGE)
         control = {'info': inspection(), 'exists': True, 'cidfile': True,
+                   'image_info': image_inspection(),
                    'create_error': False, 'start_error': False, 'stop_error': False,
                    'remove_error': False, 'stop_status': 'exited', 'remove_absent': True}
 
@@ -1015,6 +1023,8 @@ def lifecycle_fixture():
                 assert args in (('inspect', '--type=container', CID),
                                 ('inspect', '--type=container', container.name))
                 return completed(output=json.dumps([control['info']]).encode())
+            if args == ('image', 'inspect', runner.FEDORA):
+                return completed(output=json.dumps([control['image_info']]).encode())
             if args == ('start', CID):
                 control['info']['State'] = inspection(status='running')['State']
                 if control['start_error']:
@@ -1038,6 +1048,162 @@ def lifecycle_fixture():
 
         with patch.object(runner, 'podman', side_effect=podman) as calls:
             yield container, control, calls, directory
+
+
+class FedoraImageIdentity(NoExecution):
+    def test_exact_index_and_manifest_bind_to_pinned_local_image(self):
+        for prefix in ('', 'sha256:'):
+            with self.subTest(prefix=prefix):
+                container = runner.Container(Path('/unused'), TOKEN, runner.FEDORA)
+                local = dict(image_inspection(), Id=prefix + IMAGE)
+                with patch.object(runner, 'podman', return_value=completed(
+                        output=json.dumps([local]).encode())) as podman:
+                    self.assertEqual(container.check_identity(inspection(False)), CID)
+                podman.assert_called_once_with('image', 'inspect', runner.FEDORA)
+                self.assertEqual(container.image_id, IMAGE)
+
+    def test_arbitrary_container_digest_in_extra_repo_digest_denies(self):
+        digest = 'sha256:' + 'e' * 64
+        local = image_inspection()
+        local['RepoDigests'].append(runner.FEDORA.split('@')[0] + '@' + digest)
+        container = runner.Container(Path('/unused'), TOKEN, runner.FEDORA)
+        with patch.object(runner, 'podman', return_value=completed(
+                output=json.dumps([local]).encode())), self.assertRaises(runner.Blocked):
+            container.check_identity(dict(inspection(False), ImageDigest=digest))
+        self.assertIsNone(container.image_id)
+
+    def test_reversed_or_coincident_index_manifest_relationship_denies(self):
+        manifest_digest = runner.FEDORA.split('@')[1]
+        for container_digest, image_digest in ((manifest_digest, INDEX_DIGEST),
+                                               (manifest_digest, manifest_digest),
+                                               (INDEX_DIGEST, INDEX_DIGEST)):
+            with self.subTest(container_digest=container_digest, image_digest=image_digest):
+                container = runner.Container(Path('/unused'), TOKEN, runner.FEDORA)
+                local = dict(image_inspection(), Digest=image_digest)
+                with patch.object(runner, 'podman', return_value=completed(
+                        output=json.dumps([local]).encode())), self.assertRaises(runner.Blocked):
+                    container.check_identity(dict(inspection(False), ImageDigest=container_digest))
+                self.assertIsNone(container.image_id)
+
+    def test_forged_container_digest_reference_and_config_id_deny(self):
+        for field, values in (
+                ('ImageDigest', (None, '', 'sha256:short', 'sha256:' + 'e' * 64,
+                                 'sha256:' + IMAGE, runner.FEDORA)),
+                ('ImageName', (None, 'fedora:latest',
+                               runner.FEDORA.split('@')[0] + '@' + INDEX_DIGEST,
+                               'foreign.invalid/fedora@' + runner.FEDORA.split('@')[1])),
+                ('Image', (None, 'short', 'sha256:' + 'e' * 64))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    container = runner.Container(Path('/unused'), TOKEN, runner.FEDORA)
+                    with patch.object(runner, 'podman', return_value=completed(
+                            output=json.dumps([image_inspection()]).encode())) as podman, \
+                            self.assertRaises(runner.Blocked):
+                        container.check_identity(dict(inspection(False), **{field: value}))
+                    self.assertIsNone(container.image_id)
+                    for call in podman.call_args_list:
+                        self.assertEqual(call.args, ('image', 'inspect', runner.FEDORA))
+
+    def test_missing_forged_or_wrong_architecture_local_binding_denies(self):
+        index_ref = image_inspection()['RepoDigests'][1]
+        changes = {
+            'RepoDigests': (None, [], runner.FEDORA, [runner.FEDORA], [index_ref],
+                            [runner.FEDORA, INDEX_DIGEST],
+                            [runner.FEDORA, 'foreign.invalid/fedora@' + INDEX_DIGEST],
+                            ['fedora:latest', index_ref], [runner.FEDORA, None]),
+            'Digest': (None, INDEX_DIGEST, 'sha256:' + 'e' * 64),
+            'Id': (None, 'short', 'sha256:' + 'e' * 64),
+            'Architecture': (None, 'arm64', 'x86_64', ''),
+        }
+        for field, values in changes.items():
+            for value in (*values, 'missing'):
+                with self.subTest(field=field, value=value):
+                    local = image_inspection()
+                    if value == 'missing':
+                        del local[field]
+                    else:
+                        local[field] = value
+                    container = runner.Container(Path('/unused'), TOKEN, runner.FEDORA)
+                    with patch.object(runner, 'podman', return_value=completed(
+                            output=json.dumps([local]).encode())), self.assertRaises(runner.Blocked):
+                        container.check_identity(inspection(False))
+                    self.assertIsNone(container.image_id)
+
+    def test_malformed_or_failed_image_inspection_denies_without_fallback(self):
+        for output in (b'private-canary', b'null', b'{}', b'[]', b'[null]', b'[{},{}]',
+                       b'[{"Id":"first","Id":"second"}]'):
+            container = runner.Container(Path('/unused'), TOKEN, runner.FEDORA)
+            with self.subTest(output=output), patch.object(runner, 'podman',
+                    return_value=completed(output=output)) as podman, \
+                    self.assertRaises((runner.Blocked, ValueError)):
+                container.check_identity(inspection(False))
+            podman.assert_called_once_with('image', 'inspect', runner.FEDORA)
+        with patch.object(runner, 'podman', side_effect=runner.Blocked('command_failed_or_timed_out')) \
+                as podman, self.assertRaises(runner.Blocked):
+            container.check_identity(inspection(False))
+        podman.assert_called_once_with('image', 'inspect', runner.FEDORA)
+
+    def test_pinned_binding_reconciles_created_container_and_removes_without_force(self):
+        for ambiguous in (False, True):
+            with self.subTest(ambiguous=ambiguous), lifecycle_fixture() as (container, control, calls, directory):
+                container.image = runner.FEDORA
+                control.update(info=inspection(False), create_error=ambiguous, cidfile=not ambiguous)
+                if ambiguous:
+                    with self.assertRaises(runner.CreateFailed):
+                        with container:
+                            container.create([runner.FEDORA])
+                else:
+                    with container:
+                        container.create([runner.FEDORA])
+                self.assertFalse(control['exists'])
+                args = [call.args for call in calls.call_args_list]
+                self.assertEqual([arg for arg in args if arg[0] in ('start', 'stop', 'rm')],
+                                 [('rm', CID)])
+                self.assertEqual(args.count(('image', 'inspect', runner.FEDORA)), 2)
+                self.assertEqual(args[-1], ('container', 'exists', CID))
+                resolved = json.loads((directory / 'resolved-container.json').read_text())
+                self.assertEqual((resolved['id'], resolved['image_id']), (CID, IMAGE))
+
+    def test_cleanup_rechecks_binding_and_preserves_changed_or_unknown_identity(self):
+        for change in ('name', 'label', 'digest', 'reference', 'image-id', 'architecture',
+                       'repo-digests', 'extra-repo-digest', 'both-image-ids', 'inspection-failure', 'running'):
+            with self.subTest(change=change), lifecycle_fixture() as (container, control, calls, directory):
+                container.image = runner.FEDORA
+                control['info'] = inspection(False)
+                container.create([runner.FEDORA])
+                if change in ('name', 'digest', 'reference', 'image-id', 'both-image-ids'):
+                    field = {'name': 'Name', 'digest': 'ImageDigest', 'reference': 'ImageName',
+                             'image-id': 'Image', 'both-image-ids': 'Image'}[change]
+                    control['info'][field] = 'sha256:' + 'e' * 64
+                    if change == 'both-image-ids':
+                        control['image_info']['Id'] = control['info']['Image']
+                elif change == 'label':
+                    control['info']['Config']['Labels'][runner.LABEL] = 'foreign'
+                elif change == 'architecture':
+                    control['image_info']['Architecture'] = 'arm64'
+                elif change == 'repo-digests':
+                    control['image_info']['RepoDigests'] = [runner.FEDORA]
+                elif change == 'extra-repo-digest':
+                    digest = 'sha256:' + 'e' * 64
+                    control['info']['ImageDigest'] = digest
+                    control['image_info']['RepoDigests'].append(
+                        runner.FEDORA.split('@')[0] + '@' + digest)
+                elif change == 'running':
+                    control['info']['State'] = inspection(False, status='running')['State']
+                else:
+                    original = calls.side_effect
+                    def failed(*args, **kwargs):
+                        if args == ('image', 'inspect', runner.FEDORA):
+                            raise runner.Blocked('command_failed_or_timed_out')
+                        return original(*args, **kwargs)
+                    calls.side_effect = failed
+                with self.assertRaises(runner.Unverified):
+                    with container:
+                        pass
+                self.assertTrue(control['exists'])
+                self.assertFalse((directory / 'remove-intent.json').exists())
+                self.assertFalse(any(call.args[0] in ('start', 'stop', 'rm')
+                                     for call in calls.call_args_list))
 
 
 class ConservativeCleanup(NoExecution):
@@ -1206,8 +1372,6 @@ class ConservativeCleanup(NoExecution):
                                  ('ImageName', 'latest'), ('ImageDigest', 'sha256:' + 'e' * 64)):
                 if image != runner.FEDORA and field in ('ImageName', 'ImageDigest'):
                     continue  # Runtime identity uses the exact local image ID.
-                if image == runner.FEDORA and field == 'Image' and value is not None:
-                    continue  # A registry digest is distinct from the local image ID.
                 with self.subTest(image=image, field=field), lifecycle_fixture() as (container, control, calls, directory):
                     container.image = image
                     control.update(create_error=True, cidfile=False,
