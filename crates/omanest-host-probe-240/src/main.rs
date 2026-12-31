@@ -2,6 +2,8 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod contract;
 mod inspection;
+#[cfg(all(test, unix))]
+mod lifecycle_model;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(unix)]
@@ -55,6 +57,9 @@ mod tests {
             vec!["--test-only", "serve"],
             vec!["serve", "--test-only=true"],
             vec!["client", "--test-only", "extra"],
+            vec!["setup", "--test-only"],
+            vec!["cleanup", "--test-only"],
+            vec!["recover", "--test-only"],
         ] {
             assert_eq!(command(&args), None, "{args:?}");
         }
