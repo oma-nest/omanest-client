@@ -1,5 +1,7 @@
 //! One private, atomically replaced snapshot per local preview client.
 mod preview;
+#[cfg(test)]
+mod time_accounting_model;
 use omanest_api::{Credentials, Error, Hub};
 use omanest_core::Policy;
 use serde::{Deserialize, Serialize};
