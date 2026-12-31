@@ -43,6 +43,16 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #242: local application-restriction counterexamples
+
+The [executable feasibility repro](tests/app-restriction/README.md) demonstrates
+direct native execution, synthetic file-handler/open-with dispatch, launches from
+an allowed native app, shell/interpreter execution and alternate path/replacement
+bypasses of launcher-only filtering. It uses disposable fictional programs and
+does not change the client or desktop. **Strict app-only access remains NO-GO.**
+The assessment defines a narrow future catalog identity, required service/kernel
+boundaries and unverified Omarchy/VM gates; no real app is certified or restricted.
+
 ### Fizzy #241: local synthetic time-accounting model
 
 The [test-only accounting model](tests/time-accounting/README.md) exercises active,
