@@ -33,7 +33,7 @@ done
 # No third-party repositories, unsigned RPMs or host package managers.
 dnf -y --setopt=gpgcheck=1 --setopt=localpkg_gpgcheck=1 \
   --setopt='*.gpgcheck=1' --setopt=install_weak_deps=False install \
-  python3 qemu-system-x86-core qemu-img edk2-ovmf openssh-clients
+  python3 qemu-system-x86-core qemu-device-display-virtio-vga qemu-img edk2-ovmf openssh-clients
 dnf clean all
 install -d -m 0755 /opt/omanest-vm
 install -m 0444 /input/guest.py /opt/omanest-vm/guest.py

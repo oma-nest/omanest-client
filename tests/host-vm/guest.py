@@ -146,6 +146,17 @@ def packages():
         require(path.is_file() and not path.is_symlink(), 'ovmf_layout_unsupported')
     for name in ('qemu-system-x86_64', 'qemu-img', 'ssh', 'ssh-keygen'):
         require(shutil.which(name) is not None, 'package_missing')
+    # Help queries exit without creating a VM, opening disks or setting up a NIC.
+    # Fedora splits device modules from the core executable. Check exact models,
+    # not substrings in descriptions/aliases, both at preparation and before boot.
+    qemu = ['qemu-system-x86_64', '-no-user-config', '-nodefaults']
+    listing = command([*qemu, '-device', 'help'], timeout=5)
+    devices = set(re.findall(rb'^name "([^"\r\n]+)"(?:,|$)', listing, re.MULTILINE))
+    require(all(name in devices for name in
+                (b'virtio-blk-pci', b'virtio-vga', b'virtio-rng-pci', b'virtio-net-pci')),
+            'qemu_device_missing')
+    backends = command([*qemu, '-netdev', 'help'], timeout=5)
+    require(b'user' in backends.splitlines(), 'qemu_user_net_missing')
 
 
 def credential(public):

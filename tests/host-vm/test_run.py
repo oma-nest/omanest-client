@@ -295,6 +295,7 @@ class CommandsAndIsolation(NoExecution):
         self.assertEqual(args[args.index('-accel') + 1], 'kvm')
         self.assertEqual(args[args.index('-smp') + 1], '2')
         self.assertEqual(args[args.index('-m') + 1], '3072')
+        self.assertEqual(args[args.index('-display') + 1], 'none')
         self.assertIn('type=11,path=/run/credential', args)
         self.assertIn('user,id=n0,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:2222-:22', args)
         self.assertTrue(any('readonly=on' in arg and 'OVMF_CODE' in arg for arg in args))
@@ -1143,7 +1144,163 @@ def runtime_fixture():
         yield root, directory, prepared, container, podman
 
 
+class PackageCapabilities(NoExecution):
+    DEVICES = ('virtio-blk-pci', 'virtio-vga', 'virtio-rng-pci', 'virtio-net-pci')
+    NETDEVS = b'Available netdev backend types:\nuser\nsocket\ntap\n'
+
+    def setUp(self):
+        super().setUp()
+        for name in ('CODE', 'VARS'):
+            firmware = Mock()
+            firmware.is_file.return_value = True
+            firmware.is_symlink.return_value = False
+            patcher = patch.object(guest, name, firmware)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(guest.shutil, 'which', return_value='/fictional/binary')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def devices(self, missing=None):
+        return ('Display devices:\n' + ''.join(
+            f'name "{name}", bus PCI, desc "fictional device"\n'
+            for name in self.DEVICES if name != missing)).encode()
+
+    def assert_boot_blocked(self, devices, netdevs, reason):
+        with patch.object(guest, 'guard') as guard, \
+                patch.object(guest, 'command', side_effect=[devices, netdevs]) as command, \
+                patch.object(guest.Path, 'iterdir') as work, \
+                patch.object(guest.resource, 'setrlimit') as limits, \
+                patch.object(guest.shutil, 'copyfile') as copy, \
+                patch.object(guest.Path, 'write_text') as write, \
+                patch.object(guest, 'credential') as credential, \
+                patch.object(guest.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(guest.Blocked, reason):
+                guest.boot()
+            guard.assert_called_once_with()
+            for operation in (work, limits, copy, write, credential, launch):
+                operation.assert_not_called()
+            self.assertGreater(command.call_count, 0)
+            for call in command.call_args_list:
+                self.assertEqual(call.args[0][0], 'qemu-system-x86_64')
+                self.assertEqual(call.args[0][-1], 'help')
+                self.assertEqual(call.kwargs, {'timeout': 5})
+
+    def test_exact_boot_devices_and_user_backend_use_bounded_help_only(self):
+        args = guest.qemu_command()
+        self.assertEqual({args[i + 1].split(',')[0] for i, arg in enumerate(args)
+                          if arg == '-device'}, set(self.DEVICES))
+        with patch.object(guest, 'command', side_effect=[self.devices(), self.NETDEVS]) as command:
+            guest.packages()
+        self.assertEqual([call.args[0] for call in command.call_args_list], [
+            ['qemu-system-x86_64', '-no-user-config', '-nodefaults', '-device', 'help'],
+            ['qemu-system-x86_64', '-no-user-config', '-nodefaults', '-netdev', 'help']])
+        self.assertTrue(all(call.kwargs == {'timeout': 5} for call in command.call_args_list))
+
+    def test_each_missing_device_denies_before_overlay_credentials_or_vm(self):
+        for name in self.DEVICES:
+            with self.subTest(device=name):
+                self.assert_boot_blocked(self.devices(missing=name), self.NETDEVS,
+                                         'qemu_device_missing')
+
+    def test_device_alias_substring_or_description_is_not_exact_model(self):
+        for line in (b'name "virtio-vga-gl", bus PCI\n',
+                     b'name "other", desc "virtio-vga"\n',
+                     b'alias "virtio-vga"\n', b'name "virtio-vga"-suffix\n'):
+            with self.subTest(line=line):
+                self.assert_boot_blocked(self.devices(missing='virtio-vga') + line,
+                                         self.NETDEVS, 'qemu_device_missing')
+
+    def test_missing_or_similar_user_backend_denies_before_boot_mutations(self):
+        for output in (b'', b'Available netdev backend types:\nsocket\ntap\n',
+                       b'user-extra\n', b'description: user\n'):
+            with self.subTest(output=output):
+                self.assert_boot_blocked(self.devices(), output, 'qemu_user_net_missing')
+
+    def test_empty_or_unrecognized_device_listing_denies(self):
+        for output in (b'', b'private-canary', b'virtio-vga\n', b'\xff\n'):
+            with self.subTest(output=output):
+                self.assert_boot_blocked(output, self.NETDEVS, 'qemu_device_missing')
+
+    def test_query_failure_timeout_and_overflow_are_bounded_and_redacted(self):
+        bounded_command = guest.command
+        for stage in ('-device', '-netdev'):
+            for failure in ('exit', 'timeout', 'overflow'):
+                output = io.StringIO()
+                payload = b'private-canary' * (10000 if failure == 'overflow' else 1)
+
+                def query(args, **kwargs):
+                    if stage in args:
+                        return bounded_command(args, **kwargs)
+                    return self.devices()
+
+                with self.subTest(stage=stage, failure=failure), \
+                        stream(guest, payload) as (process, popen, read, selector), \
+                        patch.object(guest, 'command', side_effect=query), \
+                        patch.object(guest.signal, 'signal'), patch.object(guest.os, 'umask'), \
+                        patch('sys.stdout', output):
+                    if failure == 'exit':
+                        process.wait.return_value = process.poll.return_value = 1
+                    elif failure == 'timeout':
+                        selector.select.return_value = []
+                    self.assertEqual(guest.main(['packages']), 2)
+                    self.assertEqual(json.loads(output.getvalue()),
+                                     {'passed': False, 'blocker': 'container_proof_failed'})
+                    self.assertEqual(popen.call_args.kwargs['stderr'], subprocess.DEVNULL)
+                    if failure != 'exit':
+                        process.terminate.assert_called_once()
+                        process.wait.assert_called_once_with(timeout=2)
+                    if failure == 'timeout':
+                        selector.select.assert_called_once_with(5)
+                        read.assert_not_called()
+                    elif failure == 'overflow':
+                        self.assertEqual(sum(call.args[1] for call in read.call_args_list),
+                                         guest.OUTPUT_LIMIT + 1)
+                    process.stdout.close.assert_called_once()
+
+    def test_missing_firmware_or_executable_denies_before_queries(self):
+        for path in (guest.CODE, guest.VARS):
+            for attribute in ('is_file', 'is_symlink'):
+                with patch.object(path, attribute, return_value=attribute == 'is_symlink'), \
+                        patch.object(guest, 'command') as command, \
+                        self.assertRaisesRegex(guest.Blocked, 'ovmf_layout_unsupported'):
+                    guest.packages()
+                command.assert_not_called()
+        for missing in ('qemu-system-x86_64', 'qemu-img', 'ssh', 'ssh-keygen'):
+            with patch.object(guest.shutil, 'which', side_effect=lambda name:
+                              None if name == missing else '/fictional/binary'), \
+                    patch.object(guest, 'command') as command, \
+                    self.assertRaisesRegex(guest.Blocked, 'package_missing'):
+                guest.packages()
+            command.assert_not_called()
+
+
 class ProbeReceipts(NoExecution):
+    def test_changed_guest_or_prepare_rejects_prepared_receipt_before_create(self):
+        source_hash = runner.source_hash
+        for name in ('guest.py', 'prepare.sh'):
+            with self.subTest(source=name), runtime_fixture() as (
+                    root, directory, prepared, container, podman):
+                source = root / 'fictional-source'
+                source.mkdir()
+                for filename in ('run.py', 'guest.py', 'prepare.sh'):
+                    (source / filename).write_bytes((runner.SOURCE / filename).read_bytes())
+                with patch.object(runner, 'SOURCE', source), \
+                        patch.object(runner, 'source_hash', wraps=source_hash), \
+                        patch.object(runner, 'stage_base') as stage_base:
+                    prepared['source_sha256'] = runner.source_hash()
+                    receipt = json.dumps(prepared)
+                    (root / 'image.json').write_text(receipt)
+                    runner.publish_probe(runner.probe_binding(prepared))
+                    path = source / name
+                    path.write_bytes(path.read_bytes() + b'\n# changed\n')
+                    with self.assertRaisesRegex(runner.Blocked, 'prepared_source_mismatch'):
+                        runner.runtime(directory, TOKEN, 'boot', boot_authorized=True)
+                    self.assertEqual((root / 'image.json').read_text(), receipt)
+                    stage_base.assert_not_called()
+                    container.create.assert_not_called()
+                    podman.assert_not_called()
+
     def test_probe_publishes_exact_receipt_only_after_cleanup(self):
         with runtime_fixture() as (root, directory, prepared, container, podman):
             expected = runner.probe_binding(prepared)
@@ -2087,7 +2244,8 @@ class CleanupAndStages(NoExecution):
     def test_prepare_is_distro_signed_and_installs_inside_only(self):
         script = Path(__file__).with_name('prepare.sh').read_text()
         for expected in ('gpgcheck=1', 'localpkg_gpgcheck=1', "'*.gpgcheck=1'",
-                         'qemu-system-x86-core', 'edk2-ovmf', 'openssh-clients',
+                         'qemu-system-x86-core', 'qemu-device-display-virtio-vga',
+                         'edk2-ovmf', 'openssh-clients',
                          '/sys/fs/cgroup/pids.max', '/sys/fs/cgroup/memory.max'):
             self.assertIn(expected, script)
         self.assertNotIn('nogpgcheck', script)

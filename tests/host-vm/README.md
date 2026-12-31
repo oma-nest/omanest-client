@@ -92,6 +92,13 @@ python3 -B tests/host-vm/run.py boot --test-only --allow-boot
   OpenSSH clients are installed **inside this container only**, then committed
   by exact container ID. The package NEVRAs stay in
   `/opt/omanest-vm/packages.txt` in the resulting image. No SSH keys exist in it.
+  The signed DNF list explicitly includes `qemu-device-display-virtio-vga`.
+  Before preparation succeeds, bounded QEMU help queries require the exact
+  `virtio-blk-pci`, `virtio-vga`, `virtio-rng-pci` and `virtio-net-pci` models and
+  the exact `user` network backend. Each query has a five-second command deadline
+  and a 64 KiB live stdout cap, with the existing bounded termination waits;
+  stderr is discarded and errors expose only fixed labels. These help queries
+  do not boot a guest, open its disks or configure networking.
   A project receipt stores the resulting immutable image ID and script hash.
   Preparation refuses to overwrite an existing receipt.
 - `probe`: uses that exact local image ID with `--pull=never`; hashes the disk;
@@ -108,7 +115,9 @@ python3 -B tests/host-vm/run.py boot --test-only --allow-boot
   `--allow-boot` gate. Missing, malformed or stale receipts refuse before container
   creation. A changed image, source, host/account, host reboot or limits requires
   a new successful probe. Boot rehashes the base and repeats live checks, then
-  rechecks the receipt and bindings before permitting QEMU to start. Generates a
+  rechecks the receipt and bindings before permitting QEMU to start. Inside the
+  container, the package/capability preflight runs again before overlay creation,
+  UEFI variable copying, credential generation or VM launch. Generates a
   fresh Ed25519 key inside runtime tmpfs. Injects only its public key using
   SMBIOS `io.systemd.credential.binary:tmpfiles.extra`. Starts the disk with
   OVMF, polls one fixed SSH proof through `podman exec`, then stops QEMU and
@@ -551,3 +560,61 @@ Diff review found only `run.py`, `guest.py`, `test_run.py` and this README chang
 on the existing PR #8 branch. No laptop, SSH, Podman, KVM or VM operation,
 commit, push or PR update was performed. Account switching, offline expiry,
 parent recovery and uninstall on a disposable target remain untested.
+
+## Reported boot failure: missing virtio-vga module (2026-12-30)
+
+Parent-provided evidence, not execution by this correction: an approved isolated
+boot with a matching KVM probe failed with `command_failed`. The exact container
+was removed, no QEMU remained running, and the private run overlay and UEFI vars
+were retained. No guest login was observed.
+
+The parent separately created a bounded rootless, network-none diagnostic
+container using the same image and overlay, with QEMU `-S` (CPUs frozen; no guest
+execution). It reported the exact error:
+
+```text
+qemu-system-x86_64: -device virtio-vga: virtio-vga is not a valid device model name
+```
+
+The diagnostic was removed by exact ID without force and absence was verified.
+The parent identified Fedora 43's official `qemu-device-display-virtio-vga`
+package as the module provider. This correction uses that supplied finding;
+no package repository or target was contacted locally.
+
+The fix adds that package to the existing signed DNF install list and adds the
+bounded exact-device/backend preflight described above. `-display none`, the
+private overlay, runtime and boot gates, and exact-ID cleanup remain unchanged.
+The optional host-side `command_failed` classification was left unchanged.
+Passing help queries establishes advertised capabilities only; it does not
+prove device initialization, UEFI boot or guest SSH.
+
+Both `guest.py` and `prepare.sh` changed, so existing prepared-image receipts and
+probe receipts are stale under the existing source-hash checks. No retained
+receipt, overlay or UEFI vars was rewritten or removed. Preparation still refuses
+receipt overwrite; a future separately authorized target run needs operator
+handling of the old receipt, fresh preparation and a matching fresh probe before
+boot. This local correction supplies no authorization or evidence for that run.
+
+Local correction validation: `python3 -B -m unittest discover -s tests/host-vm
+-p 'test_*.py'` passed **107 tests**; the same discovery command with `-v` for
+`tests/account-preview` and `tests/service-boundary` passed **25** and **22**
+respectively (**154 Python tests**). New regressions failed before the fix and
+now cover every missing boot device, misleading device names/descriptions,
+missing or similar backend names, empty/unrecognized listings, command failure,
+timeout, live output overflow and fixed error reporting. Missing capabilities
+deny before overlay/firmware/credential mutations or VM launch. A separate test
+checks that either changed preparation source rejects the old image receipt
+before base verification or container creation. QEMU and runtime operations are
+mocked; the tests execute no real QEMU, SSH, Podman or KVM operation.
+
+`bash -n tests/host-vm/prepare.sh`, in-memory Python compilation of the host-vm
+scripts, `cargo fmt --all --check`, `cargo test --workspace --locked --offline`
+(**120 tests plus two compile-fail doctests**),
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, and
+`git diff --check` passed. Rust HTTP fixtures use local loopback; no external
+network or laptop access occurred. Diff review found changes only to
+`prepare.sh`, `guest.py`, `test_run.py` and this README on the existing PR #8
+branch. No commit, push or PR operation was performed. Live package installation,
+capability-query output, UEFI boot and SSH remain unverified by this correction;
+account switching, offline expiry, parent recovery and uninstall remain untested
+on a disposable target.
