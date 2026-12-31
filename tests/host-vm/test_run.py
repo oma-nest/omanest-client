@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -457,6 +458,7 @@ class CommandsAndIsolation(NoExecution):
                 patch.object(guest, 'userns_guard') as userns, \
                 patch.object(guest.socket, 'if_nameindex', return_value=[(1, 'lo')]), \
                 patch.object(guest.os, 'stat', return_value=device), \
+                patch.object(guest.os, 'fstat', return_value=device), \
                 patch.object(guest.os, 'open', return_value=41), \
                 patch.object(guest.os, 'close') as close, \
                 patch.object(guest.fcntl, 'ioctl', side_effect=[12, 42]) as ioctl:
@@ -494,6 +496,253 @@ class CommandsAndIsolation(NoExecution):
                 with self.assertRaises(runner.Blocked):
                     runner.check_host()
         self.assertIn('--remote=false', runner.PODMAN)
+
+
+class Devices(NoExecution):
+    def test_empty_device_metadata_requires_exact_immutable_create_argv(self):
+        with lifecycle_fixture() as (container, control, calls, directory):
+            args = runner.runtime_args(IMAGE, directory, 'probe')
+            with container:
+                container.create(args)
+                expected = (*runner.PODMAN, *calls.call_args_list[0].args)
+                self.assertEqual(container.create_argv, expected)
+                self.assertIs(type(container.create_argv), tuple)
+                args.append('--device=/dev/null:/dev/null:rw')
+                self.assertEqual(container.create_argv, expected)
+                with self.assertRaisesRegex(runner.Blocked, 'container_create_already_attempted'):
+                    container.create(args)
+                self.assertEqual(container.create_argv, expected)
+                with self.assertRaises(AttributeError):
+                    container.create_argv = ()
+                info = control['info']
+                info['Config']['CreateCommand'] = list(expected)
+                for devices in ([], None, 'omitted'):
+                    info['HostConfig']['Devices'] = devices
+                    if devices == 'omitted':
+                        del info['HostConfig']['Devices']
+                    runner.validate_container(info, TOKEN, True, [], create_argv=expected)
+            self.assertFalse(control['exists'])
+            self.assertEqual([call.args for call in calls.call_args_list][-2:],
+                             [('rm', CID), ('container', 'exists', CID)])
+
+    def test_missing_malformed_or_tampered_create_command_denies(self):
+        with lifecycle_fixture() as (container, control, _, directory):
+            with container:
+                container.create(runner.runtime_args(IMAGE, directory, 'probe'))
+                expected = container.create_argv
+                info = control['info']
+                info['HostConfig']['Devices'] = []
+                with self.assertRaisesRegex(runner.Blocked, 'device_create_command_mismatch'):
+                    runner.validate_container(info, TOKEN, True, [], create_argv=expected)
+                changes = [None, [], {}, ' '.join(expected), list(reversed(expected))]
+                # Every argv position is pinned, including executable/global
+                # flags, name, label, cidfile, both mounts, image and entrypoint.
+                for index in range(len(expected)):
+                    changed = list(expected)
+                    changed[index] += '-tampered'
+                    changes.append(changed)
+                for extra in ('--device=/dev/null:/dev/null:rw',
+                              '--device=/dev/kvm:/dev/kvm:rw', '--privileged',
+                              '--device-cgroup-rule=c 1:3 rw', '--network=host'):
+                    changes.append([*expected[:5], extra, *expected[5:]])
+                changes.append([arg for arg in expected if not arg.startswith('--device=')])
+                for command in changes:
+                    info['Config']['CreateCommand'] = command
+                    with self.subTest(command=command), self.assertRaisesRegex(
+                            runner.Blocked, 'device_create_command_mismatch'):
+                        runner.validate_container(info, TOKEN, True, [], create_argv=expected)
+                for intent in ((), list(expected), expected + ('--device=/dev/null:/dev/null:rw',),
+                               tuple(arg for arg in expected if not arg.startswith('--device='))):
+                    info['Config']['CreateCommand'] = list(intent)
+                    with self.assertRaisesRegex(runner.Blocked, 'device_create_command_mismatch'):
+                        runner.validate_container(info, TOKEN, True, [], create_argv=intent)
+
+    def test_populated_devices_remain_authoritative_and_malformed_devices_deny(self):
+        info = inspection()
+        runner.validate_container(info, TOKEN, True, [])  # No CreateCommand needed.
+        good = info['HostConfig']['Devices'][0]
+        for devices in ([good, good], [dict(good, PathOnHost='/dev/null')],
+                        [dict(good, PathInContainer='/dev/null')],
+                        [dict(good, CgroupPermissions='rwm')], [{}], ['kvm'], False, {}, ''):
+            info['HostConfig']['Devices'] = devices
+            with self.subTest(devices=devices), self.assertRaisesRegex(
+                    runner.Blocked, 'unexpected_device'):
+                runner.validate_container(info, TOKEN, True, [])
+
+    def test_bad_argv_denies_before_start_and_keeps_nonforce_exact_cleanup(self):
+        with lifecycle_fixture() as (container, control, calls, directory):
+            with self.assertRaisesRegex(runner.Blocked, 'device_create_command_mismatch'):
+                with container:
+                    container.create(runner.runtime_args(IMAGE, directory, 'probe'))
+                    control['info']['HostConfig']['Devices'] = []
+                    control['info']['Config']['CreateCommand'] = [
+                        *container.create_argv, '--device=/dev/null:/dev/null:rw']
+                    runner.validate_container(control['info'], TOKEN, True, [],
+                                              create_argv=container.create_argv)
+                    container.start()
+            self.assertFalse(control['exists'])
+            self.assertFalse((directory / 'start-intent.json').exists())
+            self.assertEqual([call.args for call in calls.call_args_list][-2:],
+                             [('rm', CID), ('container', 'exists', CID)])
+
+    def test_false_kvm_node_denies_before_open_or_ioctl(self):
+        for mode, device in ((stat.S_IFREG | 0o660, os.makedev(10, 232)),
+                             (stat.S_IFLNK | 0o777, os.makedev(10, 232)),
+                             (stat.S_IFBLK | 0o660, os.makedev(10, 232)),
+                             (stat.S_IFCHR | 0o660, os.makedev(1, 3)),
+                             (stat.S_IFCHR | 0o660, os.makedev(10, 231)),
+                             (stat.S_IFCHR | 0o6660, os.makedev(10, 232)),
+                             (stat.S_IFCHR | 0o777, os.makedev(10, 232)),
+                             (stat.S_IFCHR | 0o440, os.makedev(10, 232))):
+            with self.subTest(mode=mode, device=device), \
+                    patch.object(guest.os, 'stat', return_value=Mock(st_mode=mode, st_rdev=device)), \
+                    patch.object(guest.os, 'open') as opened, \
+                    patch.object(guest.fcntl, 'ioctl') as ioctl, \
+                    self.assertRaisesRegex(guest.Blocked, 'unexpected_kvm_device'):
+                try:
+                    guest.kvm_probe()
+                finally:
+                    opened.assert_not_called()
+                    ioctl.assert_not_called()
+
+    def test_kvm_descriptor_and_path_identity_mode_must_match_before_ioctl(self):
+        values = dict(st_dev=4, st_ino=9, st_rdev=os.makedev(10, 232),
+                      st_mode=stat.S_IFCHR | 0o660, st_uid=0, st_gid=10)
+        node = Mock(**values)
+        for field in values:
+            for changed_at in ('fd', 'path'):
+                changed = Mock(**dict(values, **{field: values[field] + 1}))
+                with self.subTest(field=field, changed_at=changed_at), \
+                        patch.object(guest.os, 'stat', side_effect=[
+                            node, changed if changed_at == 'path' else node]), \
+                        patch.object(guest.os, 'fstat', return_value=changed if changed_at == 'fd' else node), \
+                        patch.object(guest.os, 'open', return_value=41) as opened, \
+                        patch.object(guest.os, 'close') as close, \
+                        patch.object(guest.fcntl, 'ioctl') as ioctl:
+                    with self.assertRaisesRegex(guest.Blocked, 'kvm_device_changed'):
+                        guest.kvm_probe()
+                    opened.assert_called_once_with('/dev/kvm', os.O_RDWR | os.O_CLOEXEC
+                                                   | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    ioctl.assert_not_called()
+                    close.assert_called_once_with(41)
+
+    def test_unreadable_kvm_evidence_fails_closed_and_closes_open_descriptor(self):
+        for failure in ('stat', 'open', 'fstat', 'reread'):
+            node = Mock(st_mode=stat.S_IFCHR | 0o660, st_rdev=os.makedev(10, 232))
+            with self.subTest(failure=failure), \
+                    patch.object(guest.os, 'stat', side_effect=[
+                        OSError() if failure == 'stat' else node,
+                        OSError() if failure == 'reread' else node]), \
+                    patch.object(guest.os, 'open', side_effect=OSError() if failure == 'open' else None,
+                                 return_value=41), \
+                    patch.object(guest.os, 'fstat', side_effect=OSError() if failure == 'fstat' else None,
+                                 return_value=node), \
+                    patch.object(guest.os, 'close') as close, \
+                    patch.object(guest.fcntl, 'ioctl') as ioctl:
+                with self.assertRaises(OSError):
+                    guest.kvm_probe()
+                ioctl.assert_not_called()
+                self.assertEqual(close.call_count, int(failure in ('fstat', 'reread')))
+
+    def test_verified_kvm_modes_require_ioctls_and_false_node_blocks_permit_and_boot(self):
+        for mode in (0o600, 0o660, 0o666):
+            node = Mock(st_mode=stat.S_IFCHR | mode, st_rdev=os.makedev(10, 232))
+            with self.subTest(mode=mode), patch.object(guest.os, 'stat', return_value=node), \
+                    patch.object(guest.os, 'fstat', return_value=node), \
+                    patch.object(guest.os, 'open', return_value=41), \
+                    patch.object(guest.os, 'close'), \
+                    patch.object(guest.fcntl, 'ioctl', side_effect=[12, 42]) as ioctl:
+                guest.kvm_probe()
+                self.assertEqual([call.args for call in ioctl.call_args_list],
+                                 [(41, 0xAE00, 0), (41, 0xAE01, 0)])
+        for stage in (guest.permit, guest.boot):
+            # Isolate the KVM part of guard; the full guard is exercised above.
+            with patch.object(guest, 'guard', side_effect=guest.kvm_probe), \
+                    patch.object(guest.os, 'stat', return_value=Mock(st_mode=stat.S_IFREG | 0o660)), \
+                    patch.object(guest.Path, 'touch') as touch, \
+                    patch.object(guest, 'packages') as packages, \
+                    self.assertRaisesRegex(guest.Blocked, 'unexpected_kvm_device'):
+                try:
+                    stage()
+                finally:
+                    touch.assert_not_called()
+                    packages.assert_not_called()
+
+    def test_empty_devices_runtime_gates_and_cleanup_with_real_controller(self):
+        for stage in ('probe', 'boot'):
+            for fault in (None, 'prestart', 'after_start', 'after_probe', 'node',
+                          'network', 'mount', 'memory', 'security'):
+                if stage == 'probe' and fault == 'after_probe':
+                    continue
+                with self.subTest(stage=stage, fault=fault), lifecycle_fixture() as (
+                        container, control, calls, directory):
+                    root = directory / 'root'
+                    root.mkdir()
+                    prepared = {'image_id': IMAGE, 'source_sha256': 'source', 'base': runner.FEDORA}
+                    (root / 'image.json').write_text(json.dumps(prepared))
+                    info = control['info']
+                    info['HostConfig']['Devices'] = []
+                    info['HostConfig']['CgroupnsMode'] = None
+                    info['Mounts'] = [
+                        {'Type': 'bind', 'Source': str(root / 'base.qcow2'),
+                         'Destination': '/base/base.qcow2', 'RW': False},
+                        {'Type': 'bind', 'Source': str(directory / 'work'),
+                         'Destination': '/work', 'RW': True}]
+                    dispatcher = calls.side_effect
+                    executions = []
+
+                    def execute(*args, **kwargs):
+                        if args[0] == 'create':
+                            info['Config']['CreateCommand'] = [*runner.PODMAN, *args]
+                            if fault == 'prestart':
+                                info['Config']['CreateCommand'].append('--privileged')
+                            if fault in ('network', 'memory', 'security'):
+                                field, value = {'network': ('NetworkMode', 'host'),
+                                                'memory': ('Memory', 0),
+                                                'security': ('SecurityOpt', [])}[fault]
+                                info['HostConfig'][field] = value
+                            if fault == 'mount':
+                                info['Mounts'][0]['Source'] = '/unexpected'
+                        if args[0] == 'start' and fault == 'after_start':
+                            del info['Config']['CreateCommand']
+                        if args[0] == 'exec':
+                            executions.append(args[-1])
+                            if args[-1] == 'probe':
+                                if fault == 'node':
+                                    with patch.object(guest.os, 'stat', return_value=Mock(
+                                            st_mode=stat.S_IFREG | 0o660)):
+                                        self.assertEqual(guest.main(['probe']), 2)
+                                    raise runner.Blocked('container_command_failed')
+                                if fault == 'after_probe':
+                                    info['Config']['CreateCommand'].append('--device=/dev/null:/dev/null:rw')
+                            return completed()
+                        return dispatcher(*args, **kwargs)
+
+                    calls.side_effect = execute
+                    with Namespaces.kernel(self, info), \
+                            patch.object(runner, 'ROOT', root), \
+                            patch.object(runner, 'source_hash', return_value='source'), \
+                            patch.object(runner, 'stage_base', return_value=b'{}'), \
+                            patch.object(runner.shutil, 'disk_usage', return_value=Mock(free=100 * 1024**3)), \
+                            patch.object(runner, 'Container', return_value=container), \
+                            patch.object(runner, 'wait_exit'), \
+                            patch.object(guest, 'guard', side_effect=guest.kvm_probe), \
+                            patch.object(guest.signal, 'signal'), patch.object(guest.os, 'umask'), \
+                            patch('sys.stdout', new=io.StringIO()):
+                        runner.publish_probe(runner.probe_binding(prepared))
+                        if fault:
+                            with self.assertRaises(runner.Blocked):
+                                runner.runtime(directory, TOKEN, stage, boot_authorized=stage == 'boot')
+                            self.assertEqual(executions, ['probe'] if fault in ('node', 'after_probe') else [])
+                        else:
+                            runner.runtime(directory, TOKEN, stage, boot_authorized=stage == 'boot')
+                            self.assertEqual(executions, ['probe', 'permit', 'ssh']
+                                             if stage == 'boot' else ['probe'])
+                        if stage == 'probe':
+                            self.assertEqual((root / 'probe.json').exists(), fault is None)
+                    self.assertFalse(control['exists'])
+                    self.assertEqual([call.args for call in calls.call_args_list][-2:],
+                                     [('rm', CID), ('container', 'exists', CID)])
 
 
 class Namespaces(NoExecution):

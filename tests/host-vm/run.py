@@ -397,7 +397,7 @@ def validate_namespaces(info):
                 'container_user_namespace_not_running')
 
 
-def validate_container(info, token, runtime, mounts, *, create_args=()):
+def validate_container(info, token, runtime, mounts, *, create_args=(), create_argv=()):
     host = info['HostConfig']
     require(info['Config']['Labels'].get(LABEL) == token, 'container_receipt_mismatch')
     require(host['Privileged'] is False and host['NetworkMode'] == ('none' if runtime else 'bridge')
@@ -420,15 +420,31 @@ def validate_container(info, token, runtime, mounts, *, create_args=()):
     require(actual == set(mounts), 'unexpected_host_share')
     require(all(m['Type'] in ('bind', 'tmpfs') for m in info['Mounts']),
             'unexpected_volume')
-    devices = host.get('Devices') or []
+    devices = host.get('Devices')
     if runtime:
-        require(len(devices) == 1 and devices[0]['PathOnHost'] == '/dev/kvm'
-                and devices[0]['PathInContainer'] == '/dev/kvm'
-                and devices[0]['CgroupPermissions'] == 'rw', 'unexpected_device')
+        if devices is None or devices == []:
+            # Podman 6.2.1 can omit device metadata. Match every argv element to
+            # the immutable request captured BEFORE create, never an inspect-
+            # derived expectation or a search for a KVM substring. This permits
+            # only startup; guest.guard must still prove the live KVM descriptor.
+            reported = info['Config'].get('CreateCommand')
+            require(type(create_argv) is tuple and len(create_argv) > len(PODMAN)
+                    and create_argv[:len(PODMAN) + 1] == (*PODMAN, 'create')
+                    and all(type(arg) is str for arg in create_argv)
+                    and [arg for arg in create_argv if arg.startswith('--device')]
+                    == ['--device=/dev/kvm:/dev/kvm:rw']
+                    and type(reported) is list and tuple(reported) == create_argv,
+                    'device_create_command_mismatch')
+        else:
+            require(type(devices) is list and len(devices) == 1
+                    and type(devices[0]) is dict
+                    and devices[0].get('PathOnHost') == '/dev/kvm'
+                    and devices[0].get('PathInContainer') == '/dev/kvm'
+                    and devices[0].get('CgroupPermissions') == 'rw', 'unexpected_device')
         require(host['ReadonlyRootfs'] is True
                 and 'no-new-privileges' in host['SecurityOpt'], 'runtime_security_mismatch')
     else:
-        require(devices == [], 'preparation_device_not_empty')
+        require(devices is None or devices == [], 'preparation_device_not_empty')
     # Last check before the caller releases preparation, probe or boot gates:
     # both live namespace identities and the exact running PID must survive reread.
     validate_namespaces(info)
@@ -450,6 +466,11 @@ class Container:
         self.ambiguous = False
         self.started = False
         self.cleanup_attempted = False
+        self._create_argv = ()
+
+    @property
+    def create_argv(self):
+        return self._create_argv
 
     def check_identity(self, info):
         require(type(info) is dict and type(info.get('Config')) is dict,
@@ -540,7 +561,11 @@ class Container:
         return self.cid
 
     def create(self, args):
+        require(not self.attempted, 'container_create_already_attempted')
         require(args.count(self.image) == 1, 'create_image_intent_mismatch')
+        self._create_argv = (*PODMAN, 'create', '--name', self.name,
+                             '--cidfile', str(self.cidfile),
+                             '--label', LABEL + '=' + self.token, *args)
         # Durable intent precedes any create side effect, including cidfile creation.
         write_new(self.directory / 'container-intent.json',
                   json.dumps({'name': self.name, 'label_key': LABEL, 'label': self.token,
@@ -548,8 +573,7 @@ class Container:
                              sort_keys=True) + '\n')
         self.attempted = self.ambiguous = True
         try:
-            result = podman('create', '--name', self.name, '--cidfile', str(self.cidfile),
-                            '--label', LABEL + '=' + self.token, *args, timeout=180)
+            result = podman(*self.create_argv[len(PODMAN):], timeout=180)
         except Blocked:
             raise CreateFailed('podman_create_failed_or_timed_out') from None
         with regular(self.cidfile, 65) as source:
@@ -684,16 +708,19 @@ def runtime(directory, token, stage, *, boot_authorized=False):
         cid = container.create(create_args)
         mounts = [(str(ROOT / 'base.qcow2'), '/base/base.qcow2', False),
                   (str(directory / 'work'), '/work', True)]
-        validate_container(inspect(cid), token, True, mounts, create_args=create_args)
+        validate_container(inspect(cid), token, True, mounts, create_args=create_args,
+                           create_argv=container.create_argv)
         container.start()
         running = inspect(cid)
         require(running['State'].get('Running') is True, 'runtime_not_running')
-        validate_container(running, token, True, mounts, create_args=create_args)
+        validate_container(running, token, True, mounts, create_args=create_args,
+                           create_argv=container.create_argv)
         podman('exec', cid, 'python3', '-I', '/opt/omanest-vm/guest.py', 'probe')
         if stage == 'boot':
             require(probe_binding(receipt) == binding, 'probe_inputs_changed_during_run')
             require_probe(binding)
-            validate_container(running, token, True, mounts, create_args=create_args)
+            validate_container(running, token, True, mounts, create_args=create_args,
+                               create_argv=container.create_argv)
             podman('exec', cid, 'python3', '-I', '/opt/omanest-vm/guest.py', 'permit')
             deadline = time.monotonic() + 300
             while time.monotonic() < deadline:

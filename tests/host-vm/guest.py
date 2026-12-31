@@ -115,11 +115,25 @@ def guard():
     require(len(Path('/proc/net/route').read_text().splitlines()) == 1,
             'unexpected_ipv4_route')
     # IPv6 loopback routes are harmless; no other interface is allowed above.
+    kvm_probe()
+
+
+def kvm_probe():
+    # Inspect inside the runtime container, before any KVM ioctl or boot permit.
+    # Missing/unreadable nodes, symlinks and replacement during open fail closed.
     node = os.stat('/dev/kvm', follow_symlinks=False)
     require(stat.S_ISCHR(node.st_mode) and os.major(node.st_rdev) == 10
-            and os.minor(node.st_rdev) == 232, 'unexpected_kvm_device')
-    fd = os.open('/dev/kvm', os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+            and os.minor(node.st_rdev) == 232
+            and stat.S_IMODE(node.st_mode) in (0o600, 0o660, 0o666),
+            'unexpected_kvm_device')
+    fd = os.open('/dev/kvm', os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
+        def identity(value):
+            return (value.st_dev, value.st_ino, value.st_rdev, value.st_mode,
+                    value.st_uid, value.st_gid)
+        require(identity(os.fstat(fd)) == identity(node)
+                and identity(os.stat('/dev/kvm', follow_symlinks=False)) == identity(node),
+                'kvm_device_changed')
         require(fcntl.ioctl(fd, 0xAE00, 0) == 12, 'kvm_api_mismatch')
         vm = fcntl.ioctl(fd, 0xAE01, 0)  # KVM_CREATE_VM, no vCPU/guest execution.
         os.close(vm)

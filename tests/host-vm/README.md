@@ -133,6 +133,29 @@ There is no guest filesystem share, Docker/Podman socket, host agent socket,
 USB, GPU or disk device passthrough. `/dev/kvm:rw` is the only explicitly passed
 host device; standard OCI pseudo-devices still exist.
 
+When `HostConfig.Devices` is populated, inspection must contain exactly the one
+`/dev/kvm` to `/dev/kvm` mapping with `rw` permissions. Only omitted/null or empty
+device metadata may instead use `Config.CreateCommand`: it must be a JSON argv
+array exactly equal to the immutable full command captured before `podman create`,
+including executable/global options, name, cidfile, label, all runtime flags,
+the two mounts, image ID and entrypoint. That command must contain the sole
+`--device=/dev/kvm:/dev/kvm:rw` device flag. Missing commands, extra/reordered or
+changed arguments and malformed device metadata deny. No normalization or
+substring matching is used. This alternate assertion allows container startup,
+not KVM or boot permission, and is checked again while running and before the
+boot permit alongside the existing inspection and namespace gates.
+
+Inside the runtime container, every KVM probe and boot permit requires a live,
+nonsymlink character device at `/dev/kvm`, major/minor **10:232**, with mode
+**0600, 0660 or 0666**. An `O_NOFOLLOW | O_NONBLOCK | O_RDWR | O_CLOEXEC` open
+must yield a descriptor whose filesystem device/inode, device number, mode and
+owner/group match the inspected node and an immediate path reread. Only then
+may API-version and VM-creation ioctls run. Missing, unreadable, false or replaced
+nodes fail closed; a failed permit check cannot write `/run/permit`, and boot
+repeats the guard before disk/QEMU work. These are live checks in the QEMU
+container, not claims about an unbooted Omarchy guest or protection against the
+trusted operator/root changing the runtime after validation.
+
 Both preparation and runtime request 2 CPU worth of quota, **5 GiB memory**,
 zero swap (`memory-swap` equals memory), and **128 pids**. The running container
 must expose exact cgroup v2 values `memory.max=5368709120`, `memory.swap.max=0`,
@@ -479,3 +502,52 @@ doctests), `cargo clippy --workspace --all-targets --locked --offline -- -D warn
 and `git diff --check` passed. Rust HTTP fixtures use local loopback; the namespace
 and container tests are mocked. Diff review found changes only to `run.py`,
 `test_run.py` and this README on the existing PR #8 branch.
+
+## Fourth reported target mismatch: empty device metadata (2026-12-30)
+
+Parent-provided bounded live evidence, not execution by this correction: the
+approved `prepare` passed and recorded the immutable prepared image ID beginning
+`495cd425…`; the exact preparation container was confirmed absent. The following
+`probe` failed with `unexpected_device` before start. Cleanup of that exact probe
+container succeeded, and no probe receipt was published.
+
+A separate bounded, create-only runtime diagnostic used the same flags and exact
+two mounts. Podman 6.2.1 reported `HostConfig.Devices=[]` despite the sole explicit
+`--device=/dev/kvm:/dev/kvm:rw` option. `Config.CreateCommand` contained the exact
+`podman create` argv, and all other runtime inspection fields matched. The
+parent reported that this diagnostic never started, was removed by its exact
+full ID without force, and was confirmed absent. This establishes only the
+reported prestart inspection behavior; it supplies no live KVM node, ioctl,
+probe, boot or lifecycle evidence.
+
+The correction implements the exact-argv alternate assertion and live descriptor
+checks described above. Explicit device metadata, network, mount, resource,
+capability, namespace, image and receipt gates remain; exact-ID non-force cleanup
+is unchanged. Changed `guest.py` bytes invalidate the old prepared-image receipt
+(including `495cd425…`), and source changes invalidate any old probe receipt.
+This correction does not rewrite or remove receipts or authorize another run.
+Fresh preparation needs separate operator handling of the retained receipt;
+preparation continues to refuse overwrite. A separately authorized target run
+must still establish the new image, running node/descriptor checks and probe
+before boot can be considered. Shared-computer support remains unverified.
+
+Local correction validation: `python3 -B -m unittest discover -s tests/host-vm
+-p 'test_*.py'` passed **99 tests**; the same discovery command for
+`tests/account-preview` and `tests/service-boundary` passed **25** and **22**
+respectively (**146 Python tests**). New cases cover omitted/empty metadata,
+immutable intent, missing/malformed commands, mutation of every argv position,
+extra/duplicate devices and flags, explicit device denial, other runtime gates,
+changes after start/before permit, false/symlink/wrong-number/wrong-mode KVM nodes,
+changed descriptor/path identity, unreadable evidence and exact non-force cleanup.
+The controller scenarios use mocked Podman/procfs/KVM; no live proof is claimed.
+
+`python3 -m py_compile tests/host-vm/run.py tests/host-vm/guest.py
+tests/host-vm/test_run.py`, `bash -n tests/host-vm/prepare.sh`,
+`cargo fmt --all --check`, `cargo test --workspace --locked --offline`
+(**120 tests plus two compile-fail doctests**),
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`,
+and `git diff --check` passed. Rust HTTP fixtures use local loopback.
+Diff review found only `run.py`, `guest.py`, `test_run.py` and this README changed
+on the existing PR #8 branch. No laptop, SSH, Podman, KVM or VM operation,
+commit, push or PR update was performed. Account switching, offline expiry,
+parent recovery and uninstall on a disposable target remain untested.
