@@ -43,6 +43,37 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #244 — synthetic child desktop preview
+
+The [local-file Guided/Standard preview](tests/child-ui/README.md) displays
+fictional time, restrictions and request states. Focused Node tests exercise an
+immutable fixture decision; no real service, enforcement, approval or Omarchy
+integration is supplied. Independent read-only local-file headless Chromium review
+reported Guided and Standard at 320, 640, 768 and 1280 CSS pixels without horizontal
+overflow; skip-link focus and loading/error worked; request status updated; close/reopen focus worked, with no
+remote requests or page errors. Separately, earlier parent-captured Guided
+screenshots at 1280×1800 and 500×1500 showed timer, restriction and offline status.
+The old requested 390×1500 Chrome CLI capture cropped a minimum 500 CSS-pixel
+viewport and is **not proof at 390**; that separate crop is superseded by the new
+CDP 390 captures linked below. The independent review remains separate evidence.
+
+Review images for #244 / PR #14 — **synthetic local-file preview, not real
+Omarchy/enforcement**:
+
+- [Guided desktop (1280×1405 PNG)](tests/child-ui/screenshots/synthetic-guided-desktop.png) — synthetic local-file preview, not real Omarchy/enforcement.
+- [Standard desktop (1280×1453 PNG)](tests/child-ui/screenshots/synthetic-standard-desktop.png) — synthetic local-file preview, not real Omarchy/enforcement.
+- [Guided mobile (390×2061 PNG)](tests/child-ui/screenshots/synthetic-guided-mobile-390.png) — synthetic local-file preview, not real Omarchy/enforcement.
+- [Standard mobile (390×2002 PNG)](tests/child-ui/screenshots/synthetic-standard-mobile-390.png) — synthetic local-file preview, not real Omarchy/enforcement.
+
+The supplied browser captures used CDP Emulation at 1280 and 390 CSS-pixel widths,
+with `document.documentElement.scrollWidth == window.innerWidth` in each and
+`captureBeyondViewport` for full-page PNGs. They show the default offline scenario
+and fixture-only text; timers vary between `04:29` and `04:30` as the illustrative
+clock ticks. This is bounded evidence at the stated widths, not arbitrary-width
+or browser certification. Screen readers, real Omarchy, service survival and
+unsaved-work expiry preservation remain **UNRUN**. See the linked preview notes
+for the separate evidence and limitations.
+
 ### Fizzy #243 — local website restriction feasibility
 
 The [synthetic website tests](tests/website-restriction/README.md) classify

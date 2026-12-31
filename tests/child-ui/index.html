@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>OmaNest · fictional child desktop preview</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="model.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#desktop">Skip to child preview</a>
+  <header class="masthead">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">o.</span><span>OmaNest <small>A little space to grow.</small></span></div>
+    <span class="badge">DESIGN LAB / 244</span>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="preview-title">
+      <p class="eyebrow">ONE POLICY. TWO WAYS TO FEEL AT HOME.</p>
+      <h1 id="preview-title">Your space, at your pace.</h1>
+      <p>A fictional child desktop, with a clear view of time and what happens next.</p>
+      <p class="notice"><strong>Synthetic preview · not enforced.</strong> No real account, service, app, website or parent connection.</p>
+    </section>
+
+    <section class="controls" aria-label="Preview controls">
+      <div class="layout-switch" role="group" aria-label="Desktop layout">
+        <button id="guided" type="button" aria-pressed="true">Guided</button>
+        <button id="standard" type="button" aria-pressed="false">Standard</button>
+      </div>
+      <div class="field"><label for="scenario">Fixture scene</label>
+        <select id="scenario">
+          <option value="ready">Paused · 4:30 remaining</option>
+          <option value="long">Warning boundary · 5:01</option>
+          <option value="empty">Empty activity list</option>
+          <option value="loading">Loading snapshot</option>
+          <option value="error">Snapshot error</option>
+        </select>
+      </div>
+      <div class="connectivity"><input id="online" type="checkbox"><label for="online">Simulate online</label></div>
+    </section>
+
+    <section id="desktop" class="desktop guided" aria-label="Fictional child desktop" tabindex="-1" aria-busy="false">
+      <header class="desktop-bar">
+        <div><span class="presence" aria-hidden="true"></span><span id="profile">Robin · fictional profile</span></div>
+        <p id="workspace">Guided · one simple space</p>
+        <button id="close" type="button" class="quiet">Close preview</button>
+      </header>
+      <div class="workspace-strip" aria-label="Decorative workspace labels"><span>01 · Home</span><span>02 · Create</span><span>03 · Learn</span><small>Illustration only</small></div>
+      <div class="desktop-body">
+        <section class="welcome" aria-labelledby="welcome-title">
+          <p class="eyebrow">HELLO, ROBIN</p>
+          <h2 id="welcome-title">A moment to pause.</h2>
+          <p id="layout-description">Big targets. A simple space. The same restrictions.</p>
+          <div class="restriction"><span aria-hidden="true">Ⅱ</span><div><strong>Access is restricted</strong><p id="reason">Waiting for a valid snapshot. Access stays restricted.</p></div></div>
+        </section>
+        <aside class="timer-card" aria-labelledby="timer-label">
+          <p id="timer-label">Illustrative remaining time</p>
+          <p id="countdown" class="countdown" role="timer" aria-live="off">--:--</p>
+          <p id="warning" class="warning" role="status" hidden>Five minutes or less. Find a stopping point.</p>
+          <p class="timer-note">Demo seconds only. Not usage accounting.<br>Pause does not consume real allowance here.</p>
+        </aside>
+        <section class="activities" aria-labelledby="activities-title">
+          <div class="section-heading"><h3 id="activities-title">Your activities</h3><span>NO LAUNCH ACTIONS</span></div>
+          <p id="state-message" role="status">Loading local preview…</p>
+          <div id="targets" class="targets"></div>
+        </section>
+        <section class="request-card" aria-labelledby="request-title">
+          <div><p class="eyebrow">NEED A LITTLE MORE?</p><h3 id="request-title">You can ask for time.</h3><p id="request-status" role="status" tabindex="-1">Offline — approval unavailable.</p></div>
+          <button id="request" type="button" disabled aria-describedby="request-status">Preview a +15 min request</button>
+          <p class="request-note">Display only. Asking cannot grant time or unlock anything.</p>
+        </section>
+      </div>
+      <footer class="desktop-footer"><span>Fictional account · local preview</span><span>No activity recorded</span></footer>
+    </section>
+
+    <section id="closed-panel" class="closed-panel" aria-label="Preview closed" hidden>
+      <h2>The preview is closed.</h2><p>The independent fixture still says restricted. This is a model assertion, not proof about a real service.</p>
+      <button id="reopen" type="button">Reopen preview</button>
+    </section>
+    <aside class="boundary-note" aria-label="Model boundary">
+      <p id="service-status" role="status">Fixture service decision: restricted · immutable synthetic value.</p>
+      <p>Layouts only change the view. All activity targets are inert. The same restriction remains when this preview closes.</p>
+    </aside>
+    <p class="limitations">Expiry illustration does not save, suspend, lock or restore work. Unsaved-work preservation and Omarchy integration are unverified. See the <a href="README.md">evidence and trust gaps</a>.</p>
+    <noscript><p class="notice">JavaScript is unavailable. This preview cannot load. Access remains ungranted; all actions are disabled.</p></noscript>
+  </main>
+  <footer class="page-footer">OMANEST / LOCAL DESIGN STUDY <span>Fictional data only · MIT</span></footer>
+</body>
+</html>
