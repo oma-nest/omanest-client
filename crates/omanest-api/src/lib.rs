@@ -35,6 +35,16 @@ pub struct Hub {
     agent: Agent,
     base: String,
 }
+
+// Independent of the unchanged schema-1 policy and its edit revisions.
+// Strict decoding rejects a legacy body, missing/duplicate fields and extensions.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WebsiteModeEnvelope {
+    wire_version: u32,
+    website_mode: String,
+    policy: Policy,
+}
 fn decode<T: DeserializeOwned>(res: Result<Response<Body>, ureq::Error>) -> Result<T, Error> {
     let mut r = res.map_err(|_| Error::Offline)?;
     match r.status().as_u16() {
@@ -96,6 +106,25 @@ impl Hub {
         let res: Result<serde_json::Value, _> =
             decode(self.agent.get(format!("{}/healthz", self.base)).call());
         res.is_ok_and(|v| v["status"] == "ok")
+    }
+    /// Opt-in unsigned preview: approved-only means allowed_hosts lists approved
+    /// entries, including zero entries for an empty list. This supplies no
+    /// browser matching/enforcement. Never fall back to the legacy endpoint.
+    /// The caller must still validate device identity and revision history.
+    pub fn policy_website_mode(&self, token: &str) -> Result<Policy, Error> {
+        if !key(token) {
+            return Err(Error::Invalid);
+        }
+        let envelope: WebsiteModeEnvelope = decode(
+            self.agent
+                .get(format!("{}/api/policy?format=website-mode-v1", self.base))
+                .header("Authorization", format!("Bearer {token}"))
+                .call(),
+        )?;
+        if envelope.wire_version != 1 || envelope.website_mode != "approved-only" {
+            return Err(Error::Invalid);
+        }
+        Ok(envelope.policy)
     }
     /// Complete unsigned preview set for the bearer device, never a trusted input.
     pub fn preview_approvals(&self, token: &str) -> Result<preview::PreviewApprovals, Error> {

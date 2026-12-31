@@ -122,17 +122,31 @@ impl Store {
         };
         // Enrollment is single-use. Persist the token even if the first fetch fails.
         self.save(&state)?;
-        self.refresh(state)
+        self.refresh(state, false)
     }
     pub fn sync(&self) -> Result<u64, SyncError> {
+        self.sync_format(false)
+    }
+    /// Explicit website-mode-v1 negotiation, preserving schema-1 storage.
+    /// Downloads desired rules only; never sends an applied acknowledgement.
+    pub fn sync_website_mode(&self) -> Result<u64, SyncError> {
+        self.sync_format(true)
+    }
+    fn sync_format(&self, website_mode: bool) -> Result<u64, SyncError> {
         let _lock = self.lock()?;
         let state = self
             .load()?
             .ok_or_else(|| io::Error::other("Not enrolled. Run omanest enroll first."))?;
-        self.refresh(state)
+        self.refresh(state, website_mode)
     }
-    fn refresh(&self, mut state: State) -> Result<u64, SyncError> {
-        let policy = match Hub::new(state.port).policy(&state.credential.token) {
+    fn refresh(&self, mut state: State, website_mode: bool) -> Result<u64, SyncError> {
+        let hub = Hub::new(state.port);
+        let fetched = if website_mode {
+            hub.policy_website_mode(&state.credential.token)
+        } else {
+            hub.policy(&state.credential.token)
+        };
+        let policy = match fetched {
             Ok(policy) => policy,
             Err(Error::Denied) => {
                 fs::remove_file(self.0.join("state.json"))?;
