@@ -43,6 +43,19 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #243 — local website restriction feasibility
+
+The [synthetic website tests](tests/website-restriction/README.md) classify
+fictional hosts and supplied redirect chains per device, account and profile.
+Paired assertions compare managed denial with zero evaluator calls for
+fixture-selected alternate browser and webview routes; no real browser bypass
+was observed. The `.example`-only grammar, 16-rule cap,
+`Exact`/`HostAndDescendants` and `BlockedSites` are test-only and neither describe
+nor validate #238 schema-1 `allowedHosts` (up to 100 host entries, no matching
+implementation or blocked-sites adapter).
+**Strict website coverage remains NO-GO.** No browser, DNS or network enforcement
+is implemented. The #238 approved-only preview is unchanged.
+
 ### Fizzy #242: local application-restriction counterexamples
 
 The [executable feasibility repro](tests/app-restriction/README.md) demonstrates
