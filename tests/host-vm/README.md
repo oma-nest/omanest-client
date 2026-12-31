@@ -1,12 +1,14 @@
 # #240 disposable Omarchy VM proof
 
 **Implemented: a bounded rootless Podman + QEMU launcher.**
-The implementation-task evidence below covers mocked Python tests and local
-source checks, not laptop access, Podman pull/preparation, KVM ioctls, SSH or VM
-execution. Later execution on a separately approved disposable target requires
-stage-specific evidence tied to the source and image under test; these local
-checks do not establish which stages an operator has since run or their outcomes.
-No ISO installer is supplied.
+The [reported target proof](#reported-target-proof-after-package-fix-2026-12-30)
+passed `verify --test-only` at initial launcher revision `25cd248`, then
+preparation, the live KVM probe and UEFI boot with guest SSH on the parent's
+rootless Podman laptop target at `4c19606` with unchanged base pins.
+Verification was not rerun at `4c19606`.
+The result is `uefi_ssh_proven_lifecycle_unverified`, with
+`lifecycle_supported:false`. Earlier mocked/local checks and target failures
+remain recorded separately below. No ISO installer is supplied.
 
 This does not implement or authorize the root helper described in
 [HOST-LIFECYCLE.md](../service-boundary/HOST-LIFECYCLE.md). Its systemd vacancy,
@@ -50,14 +52,14 @@ while hashing to an exclusive project file. Size, hash and descriptor metadata
 must match before publication as mode `0400`. Only the verified project copy is
 mounted, read-only; the host cache and home directory are never shared. Subsequent
 stages rehash this project copy. The implementation-task checks did not hash a
-real cached disk; that requires evidence from the target's `verify` stage.
+real cached disk; the later target proof below records a matching base hash/size.
 
 The official [vm-boot helper](https://nightly.omarchy.org/stable/4.6.3/558/unpacked/vm-boot)
 was read for its systemd SMBIOS credential contract; it is not executed or copied
 as a launcher. It uses direct kernel boot. This harness instead requires OVMF
-UEFI and verifies `/sys/firmware/efi` over guest SSH. **The implementation-task
-checks do not prove the official disk's UEFI bootability in this configuration.**
-That requires a successful target `boot` result. Missing firmware,
+UEFI and verifies `/sys/firmware/efi` over guest SSH. The later target `boot`
+result below establishes this narrow UEFI/SSH proof for the tested configuration;
+the implementation-task checks alone did not. Missing firmware,
 missing SSH, a stalled boot or failure at 3 GiB stops the proof. No direct-kernel,
 TCG, ISO, extra-memory or privileged fallback is implemented.
 
@@ -618,3 +620,42 @@ branch. No commit, push or PR operation was performed. Live package installation
 capability-query output, UEFI boot and SSH remain unverified by this correction;
 account switching, offline expiry, parent recovery and uninstall remain untested
 on a disposable target.
+
+## Reported target proof after package fix (2026-12-30)
+
+Parent-provided real target evidence for #240 / PR #8, recorded here without
+rerunning target operations: the laptop checkout advanced from `c295dc2` to
+`4c19606` after the signed Fedora `qemu-device-display-virtio-vga` package fix.
+The earlier failed boot and bounded diagnostics above remain failure evidence.
+Verification passed on the initial launcher revision `25cd248`; it was not
+rerun at `4c19606`. The later preparation, probe and boot passed at `4c19606`
+with unchanged base pins:
+
+| Command (`python3 -B tests/host-vm/run.py …`) | Source revision | Reported result |
+| --- | --- | --- |
+| `verify --test-only` | `25cd248` | Passed; base image SHA-256 and size matched the fixed input pins above. |
+| `prepare --test-only` | `4c19606` | Passed with the signed Fedora virtio-vga package fix. |
+| `probe --test-only` | `4c19606` | Passed; `stage_base` rehashed the base; receipt bound to the current source, host, limits and image. |
+| `boot --test-only --allow-boot` | `4c19606` | Passed; `stage_base` rehashed the base; UEFI boot and guest SSH proven, lifecycle unverified. |
+
+The last boot returned:
+
+```json
+{"passed":true,"result":"uefi_ssh_proven_lifecycle_unverified","lifecycle_supported":false}
+```
+
+An independent read-only follow-up confirmed the exact boot container was absent,
+no project containers remained, that boot's work overlay directory was empty and
+no QEMU process remained. It also invoked `require_probe(binding)` and checked
+the base size via `stat(base)`, confirming the probe receipt's current bindings
+and the pinned base size. It did not independently rehash the base: the hash
+evidence comes from verification at `25cd248` and the probe/boot `stage_base`
+rehashes at `4c19606`. This is scoped boot cleanup evidence, not
+uninstall proof or a claim that retained base images, prepared images and receipts
+were removed.
+
+This proves only the reported target stages and disposable UEFI/SSH boot. It
+does not establish real account protection or account switching, a root helper,
+reboot persistence/recovery, offline expiry/counters, parent recovery, uninstall
+or shared-computer support. The lifecycle blockers remain unresolved.
+This documentation finalization performed no SSH, Podman, network or VM operation.

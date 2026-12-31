@@ -72,6 +72,17 @@ exactly two synthetic accounts. It is compiled only into tests; no root helper o
 host setup/cleanup command exists. Complete systemd vacancy, mutation fencing and
 real creation receipts remain explicit provisioning blockers.
 
+The separate [disposable VM launcher](tests/host-vm/README.md#reported-target-proof-after-package-fix-2026-12-30)
+has a parent-reported `verify --test-only` pass at initial launcher revision
+`25cd248` (not rerun at `4c19606`), followed by preparation, the KVM probe and
+UEFI boot with guest SSH at `4c19606` with unchanged base pins. Verification and
+the probe/boot `stage_base` rehashes established the base hash; independent
+read-only follow-up confirmed cleanup, receipt binding and base size, without
+rehashing the base. Its result is `uefi_ssh_proven_lifecycle_unverified`, with
+`lifecycle_supported:false`. This establishes no real account protection, root
+helper, reboot persistence/recovery, offline expiry, parent recovery or uninstall
+support.
+
 ### Fizzy #240: authenticated-input verifier
 
 The separate [`omanest-input-verifier` contract and tests](tests/authenticated-input/README.md) verify a versioned canonical policy and complete parent-approval envelope using Ed25519 and two independent public-key authorities supplied by protected-service configuration. Approval pins the exact signed policy bytes and signature, with exact device/policy/profile revisions, signer/key epochs and explicit expiry. Runtime code only verifies; deterministic fictional signing fixtures exist only in tests. The verifier is disconnected from Hub HTTP, the user cache, probe IPC and the existing `Trusted*` types.

@@ -254,6 +254,18 @@ recovery, independent offline parent recovery or uninstall, and establish no
 support for them. Later real VM evidence must identify the tested source and
 scenario, outcome and cleanup result without private operator paths or host/account
 identifiers. The separate [host-VM launcher](../host-vm/README.md) has its own
-stage-specific evidence requirements; a boot proof does not validate this
-lifecycle model against real account operations. No installation or access grant
-is supplied. The project remains MIT licensed.
+stage-specific evidence. Its [reported target proof](../host-vm/README.md#reported-target-proof-after-package-fix-2026-12-30)
+passed `verify --test-only` at initial launcher revision `25cd248` (not rerun at
+`4c19606`), then `prepare`, `probe` and gated `boot` at `4c19606`, following
+`c295dc2` and the signed Fedora virtio-vga package fix, with unchanged base pins.
+The last result was
+`uefi_ssh_proven_lifecycle_unverified`, with `passed:true` and
+`lifecycle_supported:false`; independent read-only follow-up confirmed scoped
+boot cleanup, current probe bindings via `require_probe(binding)` and the pinned
+base size via `stat(base)`. That follow-up did not independently rehash the base;
+verification at `25cd248` and the probe/boot `stage_base` rehashes at `4c19606`
+established the hash evidence.
+That UEFI/SSH proof does not validate this lifecycle model against real account
+operations or resolve its root-helper, reboot, offline expiry, parent recovery
+or uninstall blockers. No installation or access grant is supplied. The project
+remains MIT licensed.
