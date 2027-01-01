@@ -12,6 +12,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  arch-installer:
+    name: Arch recipe, preflight and candidate tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # test_recipe.py archives the older commit in source-manifest.json.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14.11'
+      - name: Run focused Arch recipe and read-only preflight tests
+        run: |
+          python -B -m unittest discover -s tests/arch-installer -p 'test_recipe.py' -v
+          python -B -m unittest discover -s tests/arch-installer -p 'test_preflight.py' -v
+      - name: Run candidate manifest and staging regression tests
+        run: python -B -m unittest discover -s tests/arch-installer -p 'test_candidate_manifest.py' -v
+
   rust:
     name: Rust checks
     runs-on: ubuntu-24.04
@@ -25,11 +45,11 @@ jobs:
       - name: Check formatting
         run: cargo +stable fmt --all --check
       - name: Run workspace tests
-        run: cargo +stable test --workspace --locked
+        run: cargo +stable test --workspace --locked -- --test-threads=1
       - name: Lint all targets
         run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - name: Test experimental pinned HTTPS (real synthetic loopback TLS)
-        run: cargo +stable test --workspace --locked --features omanest-api/experimental-pinned-hub
+        run: cargo +stable test --workspace --locked --features omanest-api/experimental-pinned-hub -- --test-threads=1
       - name: Lint experimental pinned HTTPS
         run: cargo +stable clippy --workspace --all-targets --locked --features omanest-api/experimental-pinned-hub -- -D warnings
 
