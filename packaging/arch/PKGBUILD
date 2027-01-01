@@ -1,0 +1,41 @@
+# MIT. Experimental preview package; not an enforcing service or release.
+# Build only in a separately approved disposable Arch x86_64 environment.
+pkgname=omanest-preview
+pkgver=0.1.0.r249
+pkgrel=1
+pkgdesc='OmaNest unprivileged policy preview (no enforcement)'
+arch=('x86_64')
+url='https://github.com/oma-nest/omanest-client'
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+makedepends=('rust=1.101.0')
+options=('!strip' '!debug')
+source=('omanest-client-2d74a519.tar')
+sha256sums=('cd3094a32331f43b8b37791f3e05dfc401c18547bc199b3a48c0011b105507a8')
+# Bounded offline inspector currently accepts only uncompressed packages.
+PKGEXT='.pkg.tar'
+
+build() (
+  set -eu
+  [[ $EUID -ne 0 && $(uname -s) == Linux && $(uname -m) == x86_64 ]] || exit 1
+  [[ $(rustc --version | cut -d ' ' -f 2) == 1.101.0 ]] || exit 1
+  [[ $(cargo --version | cut -d ' ' -f 2) == 1.101.0 ]] || exit 1
+  cd "$srcdir/omanest-client"
+  printf '%s  Cargo.lock\n' '2ebc225c8b24fccfd6aa248113c6132daabbee3d9e87b6764f9ce4e78f709451' | sha256sum -c -
+  cargo build --frozen --release --target x86_64-unknown-linux-gnu -p omanest-cli --bin omanest
+)
+
+package() (
+  set -eu
+  # Stage only into makepkg's empty, canonical package directory. Never install
+  # into a host prefix. Same-user concurrent interference is not isolated here.
+  [[ $EUID -ne 0 && $startdir == /* && $startdir != / ]] || exit 1
+  [[ $pkgdir == "$startdir/pkg/$pkgname" && -d $pkgdir ]] || exit 1
+  [[ $(cd "$pkgdir" && pwd -P) == "$pkgdir" ]] || exit 1
+  shopt -s nullglob dotglob
+  entries=("$pkgdir"/*)
+  [[ ${#entries[@]} -eq 0 ]] || exit 1
+  mkdir -p "$pkgdir/usr/bin" "$pkgdir/usr/share/licenses/$pkgname"
+  install -m 755 "$srcdir/omanest-client/target/x86_64-unknown-linux-gnu/release/omanest" "$pkgdir/usr/bin/omanest-preview"
+  install -m 644 "$srcdir/omanest-client/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+)

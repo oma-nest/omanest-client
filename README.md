@@ -43,6 +43,14 @@ cargo build --locked
 
 The workspace separates `omanest-core` (policy validation and an isolated account-binding model), `omanest-api` (local HTTP), `omanest-agent` (storage and sync) and `omanest-cli` (commands and foreground polling). The separate `omanest-boundary-probe` executable is exclusively a synthetic Linux container test; it is not part of enrollment or the desktop client.
 
+### Fizzy #249 — Arch recipe and read-only package preflight
+
+The [pinned preview recipe and offline CLI](packaging/arch/README.md) inspect real
+package bytes without extracting them and emit blocked install, upgrade, rollback
+and uninstall plans. No signature authority, parent authorization or privileged
+executor is supplied. Local tests use fictional archives and staging files; actual
+Arch builds, installation and the VM lifecycle matrix remain **UNRUN**.
+
 ### Fizzy #246 — offline distribution feasibility
 
 The [local feasibility assessment](docs/offline-distribution-feasibility.md)

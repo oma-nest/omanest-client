@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source_commit": "2d74a519c5ec0c0b200ac97a115394fae5a9371d",
+  "source_archive_sha256": "cd3094a32331f43b8b37791f3e05dfc401c18547bc199b3a48c0011b105507a8",
+  "cargo_lock_sha256": "2ebc225c8b24fccfd6aa248113c6132daabbee3d9e87b6764f9ce4e78f709451",
+  "target": "x86_64-unknown-linux-gnu",
+  "package_name": "omanest-preview",
+  "package_version": "0.1.0.r249-1",
+  "package_sha256": null,
+  "package_size": null
+}
