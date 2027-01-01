@@ -45,11 +45,11 @@ jobs:
       - name: Check formatting
         run: cargo +stable fmt --all --check
       - name: Run workspace tests
-        run: cargo +stable test --workspace --locked
+        run: cargo +stable test --workspace --locked -- --test-threads=1
       - name: Lint all targets
         run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - name: Test experimental pinned HTTPS (real synthetic loopback TLS)
-        run: cargo +stable test --workspace --locked --features omanest-api/experimental-pinned-hub
+        run: cargo +stable test --workspace --locked --features omanest-api/experimental-pinned-hub -- --test-threads=1
       - name: Lint experimental pinned HTTPS
         run: cargo +stable clippy --workspace --all-targets --locked --features omanest-api/experimental-pinned-hub -- -D warnings
 

@@ -207,6 +207,17 @@ class CandidateManifest(unittest.TestCase):
 
 
 class CandidateWorkflow(unittest.TestCase):
+    def test_ci_serializes_only_workspace_tests(self):
+        lines = [line.strip() for line in (ROOT / ".github/workflows/ci.yml").read_text().splitlines()]
+        commands = [
+            "run: cargo +stable test --workspace --locked -- --test-threads=1",
+            "run: cargo +stable test --workspace --locked --features "
+            "omanest-api/experimental-pinned-hub -- --test-threads=1",
+        ]
+        self.assertEqual([line for line in lines if line.startswith("run: cargo +stable test")],
+                         commands)
+        self.assertEqual([line for line in lines if "--test-threads" in line], commands)
+
     def test_both_workflows_run_tests_and_main_calls_fixed_script(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         candidate = (ROOT / ".github/workflows/client-candidate.yml").read_text()
