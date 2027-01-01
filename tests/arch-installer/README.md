@@ -5,7 +5,7 @@ The clean starting branch was `feat/arch-installer-249`, HEAD
 `2d74a519c5ec0c0b200ac97a115394fae5a9371d`, as requested. The local `main` ref
 had already moved to `6a2ab894`; no fetch, reset or rebase was performed. Only
 this worktree and user-owned private scratch were used for outputs.
-No commit, push or PR was made. See the [artifact contract](../../packaging/arch/README.md).
+At the time of these local checks, no commit, push or PR had been made. See the [artifact contract](../../packaging/arch/README.md).
 
 ## Test-first evidence
 
