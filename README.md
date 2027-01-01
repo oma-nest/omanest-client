@@ -51,6 +51,26 @@ and uninstall plans. No signature authority, parent authorization or privileged
 executor is supplied. Local tests use fictional archives and staging files; actual
 Arch builds, installation and the VM lifecycle matrix remain **UNRUN**.
 
+The [candidate workflow source](.github/workflows/client-candidate.yml) builds an
+**unsigned, nonrelease Linux x86_64 CLI** after a push to `main`, including a merge.
+It checks the pushed SHA, runs focused Python tests and Rust checks, and retains
+only the binary and an adjacent JSON manifest as a seven-day Actions artifact.
+It does not build an Arch package or installer, sign, tag, publish a GitHub Release
+or deploy. The [PR job](.github/workflows/ci.yml) runs 28 focused Arch recipe,
+preflight and candidate tests with Python 3.14.11 and full history for the pinned
+source test. Both workflows explicitly run the eight candidate regression checks;
+the main-only workflow calls the [fixed-scope generator](packaging/arch/candidate_manifest.py).
+These workflow changes have **local source validation only; hosted execution is
+UNRUN**. See the [exact evidence and limits](tests/arch-installer/README.md).
+
+Client candidate identity is `0.1.0-preview.<run>.<attempt>-<12-character-sha>` in
+the filenames and manifest, which also records the full source SHA, toolchain and
+binary SHA256. Cargo and `omanest version` retain `0.1.0`; keep the adjacent
+manifest to identify a candidate. Client and server versions advance separately;
+neither is the shared wire-contract version. Policy `schemaVersion: 1` and the
+opt-in website envelope's `wireVersion: 1` are unchanged. Artifact metadata is
+unsigned build information, not trusted release or installation authority.
+
 ### Fizzy #246 — offline distribution feasibility
 
 The [local feasibility assessment](docs/offline-distribution-feasibility.md)

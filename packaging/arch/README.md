@@ -140,3 +140,47 @@ The current host is Darwin arm64. A separately authorized disposable Arch x86_64
 builder/VM, real release trust and parent authorization sources are the concrete
 blockers to advancing beyond this slice. No supported platform or release matrix
 is established. See [local test evidence](../../tests/arch-installer/README.md).
+
+## Unsigned Actions CLI candidate (separate from the Arch recipe)
+
+`candidate_manifest.py` (Python >=3.11, standard library only) takes **no arguments**.
+The main-only workflow runs it after building the CLI and redirects its stdout:
+
+```sh
+python -B packaging/arch/candidate_manifest.py >> "$GITHUB_OUTPUT"
+```
+
+The script anchors reads and staging to its own checkout, independent of the
+calling directory. Required environment: `GITHUB_SHA` (40 lowercase hex characters,
+exactly equal to `git rev-parse HEAD`), positive decimal `GITHUB_RUN_NUMBER`,
+`GITHUB_RUN_ATTEMPT` and `GITHUB_RUN_ID`, `GITHUB_REPOSITORY=oma-nest/omanest-client`,
+`TARGET=x86_64-unknown-linux-gnu` and `RUST_TOOLCHAIN=1.101.0`. Optional `ImageOS`
+and `ImageVersion` are recorded as untrusted strings. The workspace Cargo version
+must be a numeric `major.minor.patch`; it becomes
+`<version>-preview.<run>.<attempt>-<first-12-SHA-characters>`.
+
+Only `target/x86_64-unknown-linux-gnu/release/omanest` is read as binary input.
+The script checks its ELF64 little-endian x86_64 header, stages that exact byte
+snapshot, rereads it to detect copy alteration and hashes the actual staged bytes.
+Cargo.lock is hashed from bytes too. Success creates exactly these two paths:
+
+- `target/client-candidate/omanest-<candidate-version>-x86_64-unknown-linux-gnu`
+- The adjacent filename with `.manifest.json` appended.
+
+Stdout contains only `artifact=`, `binary=` and `manifest=` step outputs on success.
+There is no output-path argument, and the script never opens `GITHUB_OUTPUT`;
+only the workflow's shell appends stdout to the runner-provided command file.
+Existing staging, symlink path components, linked/nonregular binary input, invalid
+identity and server/Arch target/version labels are rejected. No existing path is
+removed or overwritten. Partial failures leave their new staging for inspection
+and emit no step outputs; retries require a fresh workspace. Tests clean only
+fixture-owned temporary directories under `target/candidate-manifest-tests/`.
+
+The manifest fixes `artifact_kind: unprivileged-cli-preview`, `signed: false` and
+`release_ready: false`; the artifact name ends in `unsigned-nonrelease`. Header,
+checkout and checksum checks do not prove source-to-binary provenance or identify
+arbitrary ELF payloads as client code. The CI build selects `omanest-cli --bin
+omanest`; this is not a server release or an Arch installer. Same-user concurrent
+filesystem interference is not isolated. No signing, installation, tag, Release,
+secret or supported-platform claim is added. See the
+[exact local test commands and limitations](../../tests/arch-installer/README.md).

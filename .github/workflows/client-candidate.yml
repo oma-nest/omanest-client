@@ -1,0 +1,71 @@
+name: Unsigned client preview candidate
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: Linux x86_64 CLI candidate (unsigned, nonrelease)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TOOLCHAIN: '1.101.0'
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify unprivileged runner and merged source
+        run: |
+          test "$(id -u)" -ne 0
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14.11'
+      - name: Run focused Arch recipe and read-only preflight tests
+        run: |
+          python -B -m unittest discover -s tests/arch-installer -p 'test_recipe.py' -v
+          python -B -m unittest discover -s tests/arch-installer -p 'test_preflight.py' -v
+      - name: Run candidate manifest and staging regression tests
+        run: python -B -m unittest discover -s tests/arch-installer -p 'test_candidate_manifest.py' -v
+      - name: Set up pinned Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target "$TARGET"
+      - name: Check formatting
+        run: cargo +"$RUST_TOOLCHAIN" fmt --all --check
+      - name: Check all targets
+        run: cargo +"$RUST_TOOLCHAIN" check --workspace --all-targets --locked
+      # Verifier tests sign fictional fixtures; compile/lint them without execution.
+      - name: Run default-feature tests without signing fixtures
+        run: cargo +"$RUST_TOOLCHAIN" test --workspace --exclude omanest-input-verifier --locked
+      - name: Lint all targets
+        run: cargo +"$RUST_TOOLCHAIN" clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build unprivileged CLI from this main SHA
+        run: |
+          cargo +"$RUST_TOOLCHAIN" build --locked --release --target "$TARGET" -p omanest-cli --bin omanest
+          "target/$TARGET/release/omanest" version
+      - name: Stage only the binary and adjacent candidate manifest
+        id: metadata
+        run: python -B packaging/arch/candidate_manifest.py >> "$GITHUB_OUTPUT"
+      - name: Upload two-file candidate for seven days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.metadata.outputs.artifact }}
+          path: |
+            ${{ steps.metadata.outputs.binary }}
+            ${{ steps.metadata.outputs.manifest }}
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false
+          overwrite: false
